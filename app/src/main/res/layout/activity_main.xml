@@ -25,37 +25,51 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="PocketMuse"
-                android:textColor="@color/text_primary"
-                android:textSize="19sp"
+                android:text="J.A.R.V.I.S."
+                android:letterSpacing="0.12"
+                android:textColor="@color/accent_cyan"
+                android:textSize="18sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/tvSubtitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Honor 600 • Free Hybrid AI Agent"
+                android:text="PocketMuse • Honor 600 Voice AI"
                 android:textColor="@color/text_secondary"
                 android:textSize="11sp" />
         </LinearLayout>
+
+        <TextView
+            android:id="@+id/tvWakePill"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/bg_pill_cyan"
+            android:paddingHorizontal="9dp"
+            android:paddingVertical="4dp"
+            android:text="WAKE"
+            android:textColor="@color/accent_emerald"
+            android:textSize="10.5sp"
+            android:textStyle="bold" />
 
         <TextView
             android:id="@+id/tvModePill"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="@drawable/bg_pill_cyan"
-            android:paddingHorizontal="11dp"
+            android:paddingHorizontal="10dp"
             android:paddingVertical="4dp"
             android:text="AUTO"
             android:textColor="@color/accent_cyan"
-            android:textSize="11sp"
+            android:textSize="10.5sp"
             android:textStyle="bold" />
 
         <ImageButton
             android:id="@+id/btnClearChat"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
-            android:layout_marginStart="6dp"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:layout_marginStart="4dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="Clear chat"
             android:src="@android:drawable/ic_menu_delete"
@@ -80,6 +94,65 @@
             android:layout_height="match_parent"
             android:orientation="vertical"
             android:visibility="visible">
+
+            <!-- Compact Animated JARVIS HUD Strip -->
+            <LinearLayout
+                android:id="@+id/jarvisHud"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginHorizontal="12dp"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_card"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="8dp">
+
+                <com.pocketmuse.agent.ui.JarvisOrbView
+                    android:id="@+id/jarvisOrb"
+                    android:layout_width="64dp"
+                    android:layout_height="64dp"
+                    android:contentDescription="Tap to wake Jarvis" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/tvJarvisState"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:letterSpacing="0.1"
+                        android:text="STANDBY"
+                        android:textColor="@color/accent_cyan"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvJarvisHint"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:paddingTop="2dp"
+                        android:text="Bolein &quot;Hey Jarvis&quot; ya Orb tap karein"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="11.5sp" />
+                </LinearLayout>
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnHudTestVoice"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="36dp"
+                    android:minWidth="0dp"
+                    android:paddingHorizontal="10dp"
+                    android:text="Talk"
+                    android:textAllCaps="false"
+                    android:textColor="@color/accent_emerald"
+                    android:textSize="11.5sp" />
+            </LinearLayout>
 
             <androidx.recyclerview.widget.RecyclerView
                 android:id="@+id/rvChat"
@@ -730,6 +803,116 @@
                         android:text="Low Battery proactive alert (15%)"
                         android:textColor="@color/text_primary"
                         android:textSize="13sp" />
+                </LinearLayout>
+
+                <!-- J.A.R.V.I.S. Voice & Wake Word -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="14dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="J.A.R.V.I.S. Wake Word &amp; Voice"
+                        android:textColor="@color/accent_cyan"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+
+                    <CheckBox
+                        android:id="@+id/cbWakeEnabled"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="Always listen for Wake Word (&quot;Hey Jarvis&quot;)"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <CheckBox
+                        android:id="@+id/cbJarvisSfx"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Futuristic JARVIS Chime Sounds"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <CheckBox
+                        android:id="@+id/cbOfflineSpeech"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Prefer Offline Speech Recognition Pack"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <EditText
+                        android:id="@+id/etWakePhrases"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:background="@color/bg_surface"
+                        android:hint="hey jarvis, jarvis, sun jarvis, hey muse"
+                        android:padding="10dp"
+                        android:textColor="@color/text_primary"
+                        android:textColorHint="@color/text_secondary"
+                        android:textSize="12.5sp" />
+
+                    <RadioGroup
+                        android:id="@+id/rgVoiceLang"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:paddingTop="6dp">
+
+                        <RadioButton
+                            android:id="@+id/rbLangAuto"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="Auto (UK)"
+                            android:textColor="@color/text_primary"
+                            android:textSize="12sp" />
+
+                        <RadioButton
+                            android:id="@+id/rbLangUs"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="English US"
+                            android:textColor="@color/text_primary"
+                            android:textSize="12sp" />
+
+                        <RadioButton
+                            android:id="@+id/rbLangUr"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="Urdu (PK)"
+                            android:textColor="@color/text_primary"
+                            android:textSize="12sp" />
+                    </RadioGroup>
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnTestVoice"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:layout_marginTop="6dp"
+                        android:backgroundTint="@color/accent_cyan"
+                        android:text="Test J.A.R.V.I.S. Voice"
+                        android:textAllCaps="false"
+                        android:textColor="@color/text_dark"
+                        android:textSize="12.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:paddingTop="6dp"
+                        android:text="Tip: Offline awaz ke liye phone Settings -> Google -> Voice -> Offline speech recognition mein English/Urdu download karein."
+                        android:textColor="@color/text_secondary"
+                        android:textSize="11sp" />
                 </LinearLayout>
 
                 <!-- Gemini Free -->

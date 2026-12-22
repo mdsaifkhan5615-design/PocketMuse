@@ -12,6 +12,9 @@ class AgentActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val app = context.applicationContext as? PocketMuseApp ?: return
         when (intent.action) {
+            ACTION_TRIGGER_VOICE -> {
+                app.agentEngine.wakeEngine.triggerManualCommandListen()
+            }
             ACTION_QUICK_COMMAND -> {
                 val input = RemoteInput.getResultsFromIntent(intent)
                     ?.getCharSequence(KEY_QUICK_TEXT)
@@ -22,7 +25,7 @@ class AgentActionReceiver : BroadcastReceiver() {
                     app.agentEngine.submitUserMessage(input, fromBackground = true)
                 }
                 // Refresh ongoing notification cleanly
-                AgentForegroundService.start(context)
+                AgentForegroundService.start(context, useMic = app.prefs.wakeWordEnabled)
             }
             ACTION_APPROVE -> {
                 val id = intent.getStringExtra(EXTRA_APPROVAL_ID) ?: return
@@ -38,6 +41,7 @@ class AgentActionReceiver : BroadcastReceiver() {
     }
 
     companion object {
+        const val ACTION_TRIGGER_VOICE = "com.pocketmuse.agent.TRIGGER_VOICE"
         const val ACTION_QUICK_COMMAND = "com.pocketmuse.agent.QUICK_COMMAND"
         const val ACTION_APPROVE = "com.pocketmuse.agent.APPROVE"
         const val ACTION_CANCEL = "com.pocketmuse.agent.CANCEL"

@@ -58,6 +58,7 @@ class MainActivity : AppCompatActivity() {
     private val permsLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
             refreshSetupStatus()
+            startJarvisServiceIfAllowed()
             Toast.makeText(this, "Permissions updated", Toast.LENGTH_SHORT).show()
         }
 
@@ -73,14 +74,21 @@ class MainActivity : AppCompatActivity() {
         setupHonorTab()
         setupSettingsTab()
 
+        val neededPerms = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
-            permsLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+            neededPerms.add(Manifest.permission.POST_NOTIFICATIONS)
         }
-
-        if (app.prefs.backgroundServiceEnabled) {
-            AgentForegroundService.start(this)
+        if (app.prefs.wakeWordEnabled &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+        ) {
+            neededPerms.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (neededPerms.isNotEmpty()) {
+            permsLauncher.launch(neededPerms.toTypedArray())
+        } else {
+            startJarvisServiceIfAllowed()
         }
 
         lifecycleScope.launch {
@@ -89,6 +97,33 @@ class MainActivity : AppCompatActivity() {
                     refreshChat()
                     refreshTasksAndNotes()
                     updateHeaderPill()
+                }
+            }
+        }
+
+        lifecycleScope.launch {
+            app.agentEngine.visualState.collect { st ->
+                runOnUiThread {
+                    binding.jarvisOrb.setState(st)
+                    binding.tvJarvisState.text = st.label
+                    binding.tvJarvisState.setTextColor(android.graphics.Color.parseColor(st.hexColor))
+                    binding.tvJarvisHint.text = when (st) {
+                        JarvisVisualState.WAKE_ARMED -> "Sun raha hoon — bolein \"Hey Jarvis\""
+                        JarvisVisualState.COMMAND_LISTEN -> "Boliye Boss, main sun raha hoon..."
+                        JarvisVisualState.THINKING -> "Process kar raha hoon, sir..."
+                        JarvisVisualState.SPEAKING -> "Jawab de raha hoon..."
+                        JarvisVisualState.APPROVAL -> "Safety approval zaroori hai, sir"
+                        JarvisVisualState.STANDBY -> "Orb tap karein ya WAKE ON karein"
+                    }
+                    updateHeaderPill()
+                }
+            }
+        }
+
+        lifecycleScope.launch {
+            app.agentEngine.wakeEngine.audioLevel.collect { lvl ->
+                runOnUiThread {
+                    binding.jarvisOrb.setAudioLevel(lvl)
                 }
             }
         }
@@ -116,6 +151,16 @@ class MainActivity : AppCompatActivity() {
         updateHeaderPill()
     }
 
+    private fun startJarvisServiceIfAllowed() {
+        val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (app.prefs.backgroundServiceEnabled) {
+            AgentForegroundService.start(this, useMic = app.prefs.wakeWordEnabled && hasMic)
+        } else if (app.prefs.wakeWordEnabled && hasMic) {
+            app.agentEngine.wakeEngine.start()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         refreshSetupStatus()
@@ -128,6 +173,46 @@ class MainActivity : AppCompatActivity() {
             app.agentEngine.clearHistory()
         }
         binding.tvModePill.setOnClickListener { selectTab(3) }
+        binding.tvWakePill.setOnClickListener {
+            val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            if (!hasMic) {
+                permsLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                return@setOnClickListener
+            }
+            val next = !app.prefs.wakeWordEnabled
+            app.prefs.wakeWordEnabled = next
+            binding.cbWakeEnabled.isChecked = next
+            if (next) {
+                AgentForegroundService.start(this, useMic = true)
+                app.agentEngine.wakeEngine.start()
+                Toast.makeText(this, "Wake Word ON — bolein \"Hey Jarvis\"", Toast.LENGTH_SHORT).show()
+            } else {
+                app.agentEngine.wakeEngine.stop()
+                if (app.prefs.backgroundServiceEnabled) AgentForegroundService.start(this, useMic = false)
+                Toast.makeText(this, "Wake Word OFF", Toast.LENGTH_SHORT).show()
+            }
+            updateHeaderPill()
+        }
+
+        binding.jarvisOrb.setOnClickListener {
+            val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            if (!hasMic) {
+                permsLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+            } else {
+                app.agentEngine.wakeEngine.triggerManualCommandListen()
+            }
+        }
+        binding.btnHudTestVoice.setOnClickListener {
+            val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            if (!hasMic) {
+                permsLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+            } else {
+                app.agentEngine.wakeEngine.triggerManualCommandListen()
+            }
+        }
 
         binding.navChat.setOnClickListener { selectTab(0) }
         binding.navTasks.setOnClickListener { selectTab(1) }
@@ -154,6 +239,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateHeaderPill() {
+        val wakeOn = app.agentEngine.wakeEngine.isRunning()
+        binding.tvWakePill.text = if (wakeOn) "WAKE: ON" else "WAKE: OFF"
+        binding.tvWakePill.setTextColor(
+            ContextCompat.getColor(this, if (wakeOn) R.color.accent_emerald else R.color.text_secondary)
+        )
         binding.tvModePill.text = if (app.agentEngine.embeddedLlm.isLoaded() && app.prefs.brainMode == BrainMode.OFFLINE_ONLY) {
             "LOCAL AI"
         } else {
@@ -514,6 +604,20 @@ class MainActivity : AppCompatActivity() {
         binding.cbVoiceReply.isChecked = p.voiceReplyEnabled
         binding.cbBatteryAlert.isChecked = p.batteryAlertEnabled
 
+        binding.cbWakeEnabled.isChecked = p.wakeWordEnabled
+        binding.cbJarvisSfx.isChecked = p.jarvisSfxEnabled
+        binding.cbOfflineSpeech.isChecked = p.preferOfflineSpeech
+        binding.etWakePhrases.setText(p.wakePhrasesCsv)
+        when (p.voiceLangTag) {
+            "en-US" -> binding.rbLangUs.isChecked = true
+            "ur-PK" -> binding.rbLangUr.isChecked = true
+            else -> binding.rbLangAuto.isChecked = true
+        }
+        binding.btnTestVoice.setOnClickListener {
+            saveSettingsFromUi()
+            app.agentEngine.testJarvisVoice()
+        }
+
         binding.etGeminiKey.setText(p.geminiApiKey)
         binding.etGeminiModel.setText(p.geminiModel)
         binding.etGroqKey.setText(p.groqApiKey)
@@ -530,6 +634,7 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnSaveSettings.setOnClickListener {
             saveSettingsFromUi()
+            startJarvisServiceIfAllowed()
             Toast.makeText(this, "Settings saved!", Toast.LENGTH_SHORT).show()
         }
 
@@ -601,6 +706,18 @@ class MainActivity : AppCompatActivity() {
         p.safetyGateEnabled = binding.cbSafety.isChecked
         p.voiceReplyEnabled = binding.cbVoiceReply.isChecked
         p.batteryAlertEnabled = binding.cbBatteryAlert.isChecked
+        p.wakeWordEnabled = binding.cbWakeEnabled.isChecked
+        p.jarvisSfxEnabled = binding.cbJarvisSfx.isChecked
+        p.preferOfflineSpeech = binding.cbOfflineSpeech.isChecked
+        p.wakePhrasesCsv = binding.etWakePhrases.text.toString()
+        p.voiceLangTag = when (binding.rgVoiceLang.checkedRadioButtonId) {
+            R.id.rbLangUs -> "en-US"
+            R.id.rbLangUr -> "ur-PK"
+            else -> ""
+        }
+        if (!p.wakeWordEnabled) {
+            app.agentEngine.wakeEngine.stop()
+        }
 
         p.geminiApiKey = binding.etGeminiKey.text.toString()
         p.geminiModel = binding.etGeminiModel.text.toString()

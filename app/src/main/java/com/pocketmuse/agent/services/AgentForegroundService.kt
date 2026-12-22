@@ -53,18 +53,41 @@ class AgentForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val app = application as PocketMuseApp
         if (intent?.action == ACTION_STOP) {
             isRunning = false
+            app.agentEngine.wakeEngine.stop()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
 
-        val notif = buildPersistentNotification()
+        val useMic = intent?.getBooleanExtra(EXTRA_USE_MIC, false) == true &&
+            app.prefs.wakeWordEnabled &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                this,
+                android.Manifest.permission.RECORD_AUDIO
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+        val notif = buildPersistentNotification(useMic)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(NOTIF_ID_SERVICE, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            val fgsType = if (useMic) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            }
+            runCatching { startForeground(NOTIF_ID_SERVICE, notif, fgsType) }
+                .onFailure {
+                    startForeground(NOTIF_ID_SERVICE, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                }
         } else {
             startForeground(NOTIF_ID_SERVICE, notif)
+        }
+
+        if (useMic && !app.agentEngine.wakeEngine.isRunning()) {
+            app.agentEngine.wakeEngine.start()
+        } else if (!app.prefs.wakeWordEnabled) {
+            app.agentEngine.wakeEngine.stop()
         }
         return START_STICKY
     }
@@ -72,16 +95,26 @@ class AgentForegroundService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         isRunning = false
+        (application as? PocketMuseApp)?.agentEngine?.wakeEngine?.stop()
         runCatching { unregisterReceiver(batteryReceiver) }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun buildPersistentNotification(): Notification {
+    private fun buildPersistentNotification(wakeActive: Boolean = false): Notification {
         val openIntent = PendingIntent.getActivity(
             this,
             0,
             Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val talkPi = PendingIntent.getBroadcast(
+            this,
+            100,
+            Intent(this, AgentActionReceiver::class.java).apply {
+                action = AgentActionReceiver.ACTION_TRIGGER_VOICE
+            },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
@@ -99,7 +132,7 @@ class AgentForegroundService : Service() {
         )
         val quickAction = NotificationCompat.Action.Builder(
             android.R.drawable.ic_menu_send,
-            "Quick Command",
+            "Type",
             quickCmdPi
         ).addRemoteInput(remoteInput).build()
 
@@ -111,16 +144,18 @@ class AgentForegroundService : Service() {
         )
 
         val app = application as PocketMuseApp
-        val statusText = "Active • ${app.prefs.brainMode.shortTag} • Accessibility: ${if (AgentAccessibilityService.isConnected()) "ON" else "OFF"}"
+        val wakeTag = if (wakeActive) "WAKE: ARMED" else "WAKE: STANDBY"
+        val statusText = "$wakeTag • ${app.prefs.brainMode.shortTag} • Apps: ${if (AgentAccessibilityService.isConnected()) "ON" else "OFF"}"
 
         return NotificationCompat.Builder(this, CHANNEL_BG)
             .setSmallIcon(R.drawable.ic_muse_notif)
-            .setContentTitle("PocketMuse running in background")
+            .setContentTitle("J.A.R.V.I.S. active in background")
             .setContentText(statusText)
             .setContentIntent(openIntent)
             .setOngoing(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+            .addAction(android.R.drawable.ic_btn_speak_now, "Talk", talkPi)
             .addAction(quickAction)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Pause", stopPi)
             .build()
@@ -131,6 +166,7 @@ class AgentForegroundService : Service() {
         const val CHANNEL_ALERTS = "pocketmuse_alerts"
         const val NOTIF_ID_SERVICE = 1001
         const val ACTION_STOP = "com.pocketmuse.agent.STOP_BG"
+        const val EXTRA_USE_MIC = "use_mic"
 
         @Volatile
         var isRunning: Boolean = false
@@ -159,8 +195,10 @@ class AgentForegroundService : Service() {
             }
         }
 
-        fun start(context: Context) {
-            val intent = Intent(context, AgentForegroundService::class.java)
+        fun start(context: Context, useMic: Boolean = false) {
+            val intent = Intent(context, AgentForegroundService::class.java).apply {
+                putExtra(EXTRA_USE_MIC, useMic)
+            }
             runCatching {
                 ContextCompat.startForegroundService(context, intent)
             }

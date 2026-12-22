@@ -250,25 +250,21 @@ object LocalCommandEngine {
     fun offlineHelpText(): String {
         val cal = Calendar.getInstance()
         val greet = when (cal.get(Calendar.HOUR_OF_DAY)) {
-            in 5..11 -> "Good morning!"
-            in 12..16 -> "Good afternoon!"
-            in 17..20 -> "Good evening!"
-            else -> "Salam!"
+            in 5..11 -> "Good morning, sir!"
+            in 12..16 -> "Good afternoon, sir!"
+            in 17..20 -> "Good evening, sir!"
+            else -> "At your service, Boss!"
         }
-        return "$greet Main PocketMuse hoon — aapka free offline + online mobile agent.\n\n" +
-            "Bina internet yeh sab abhi try karein:\n" +
-            "• \"YouTube kholo\" / \"open WhatsApp\" / \"open camera\"\n" +
-            "• \"torch on\" / \"flashlight band karo\"\n" +
-            "• \"alarm lagao 7:30 am\" / \"timer 5 minute\"\n" +
-            "• \"volume badhao\" / \"mute\"\n" +
-            "• \"battery kitni hai\"\n" +
-            "• \"wifi settings\" / \"bluetooth settings\"\n" +
-            "• \"notifications parho\"\n" +
-            "• \"yaad rakhna: kal bill dena hai\" / \"notes dikhao\"\n" +
-            "• \"10 min baad yaad dilana paani peena\"\n" +
+        return "$greet Main J.A.R.V.I.S. hoon — aapka voice-activated offline + online AI agent.\n\n" +
+            "Mujhe jagane ke liye bolein:\n" +
+            "• \"Hey Jarvis\" / \"Jarvis torch on\" / \"Sun Jarvis YouTube kholo\"\n" +
+            "• Ya upar glowing Orb par tap karein!\n\n" +
+            "Offline quick commands:\n" +
+            "• \"torch on\" / \"alarm lagao 7:30 am\" / \"timer 5 min\"\n" +
+            "• \"battery kitni hai\" / \"volume badhao\" / \"notifications parho\"\n" +
+            "• \"yaad rakhna: ...\" / \"10 min baad yaad dilana ...\"\n" +
             "• \"screen par kya hai\" / \"scroll down\" / \"tap Search\"\n" +
-            "• \"call Ali\" (pehle approval maangega!)\n\n" +
-            "Smart AI chat & multi-step app automation ke liye Settings mein free no-card API key (Gemini / Groq / OpenRouter) ya apna local Termux llama.cpp server add karein."
+            "• \"call Ali\" (pehle Safety Approval lega)"
     }
 
     private fun containsAny(text: String, vararg keys: String): Boolean =

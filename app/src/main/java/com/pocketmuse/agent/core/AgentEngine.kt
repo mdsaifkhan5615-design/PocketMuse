@@ -2,6 +2,7 @@ package com.pocketmuse.agent.core
 
 import android.content.Context
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import com.pocketmuse.agent.ai.EmbeddedLocalLlm
 import com.pocketmuse.agent.ai.FreeLlmRouter
 import com.pocketmuse.agent.ai.LocalCommandEngine
@@ -14,12 +15,16 @@ import com.pocketmuse.agent.data.MessageSender
 import com.pocketmuse.agent.data.PendingApproval
 import com.pocketmuse.agent.services.AgentAccessibilityService
 import com.pocketmuse.agent.services.AgentForegroundService
+import com.pocketmuse.agent.services.WakeWordEngine
+import com.pocketmuse.agent.ui.JarvisVisualState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.Locale
@@ -42,8 +47,30 @@ class AgentEngine(
     private val _events = MutableSharedFlow<Unit>(extraBufferCapacity = 32)
     val events = _events.asSharedFlow()
 
+    private val _visualState = MutableStateFlow(JarvisVisualState.STANDBY)
+    val visualState = _visualState.asStateFlow()
+
     @Volatile
     private var tts: TextToSpeech? = null
+
+    @Volatile
+    private var pendingFollowUpListen = false
+
+    val wakeEngine: WakeWordEngine = WakeWordEngine(
+        context = context,
+        prefs = prefs,
+        onCommandCaptured = { spoken ->
+            submitUserMessage(spoken, fromBackground = true)
+        },
+        onWakePromptNeeded = {
+            val greet = listOf("Yes Boss, hukam karein?", "Ji sir, sun raha hoon.", "Online and ready, sir.").random()
+            _visualState.value = JarvisVisualState.SPEAKING
+            speakText(greet, force = true, followUpListen = true)
+        },
+        onVisualState = { st ->
+            _visualState.value = st
+        }
+    )
 
     init {
         if (memoryStore.loadMessages().isEmpty()) {
@@ -51,7 +78,7 @@ class AgentEngine(
                 ChatMessage(
                     sender = MessageSender.AGENT,
                     text = LocalCommandEngine.offlineHelpText(),
-                    sourceBadge = "OFFLINE"
+                    sourceBadge = "J.A.R.V.I.S."
                 )
             )
         }
@@ -122,8 +149,9 @@ class AgentEngine(
             if (embeddedLlm.isModelDownloaded()) {
                 runLlmLoop(userGoal, maxSteps = 3, fromBackground = fromBackground, lastObservation = null, forceEmbeddedOnly = true)
             } else {
-                val msg = "Offline Local AI model abhi download nahi hua.\nAI Keys tab mein upar 'Built-in Offline Local AI' par 'Download Model' dabayein (~328 MB ek baar) — phir internet ke bina poori AI chat aur control chalega!"
+                val msg = "Offline Local AI model abhi download nahi hua, sir.\nLocal / AI tab mein upar 'Download Model' dabayein (~328 MB ek baar) — phir internet ke bina poori AI chat aur control chalega!"
                 appendMessage(ChatMessage(sender = MessageSender.AGENT, text = msg, sourceBadge = "OFFLINE"))
+                speakIfEnabled(msg)
             }
             return
         }
@@ -139,6 +167,7 @@ class AgentEngine(
         lastObservation: String?,
         forceEmbeddedOnly: Boolean = false
     ) {
+        _visualState.value = JarvisVisualState.THINKING
         val scratchpad = mutableListOf<String>()
         if (!lastObservation.isNullOrBlank()) {
             scratchpad.add("Previous action result: $lastObservation")
@@ -173,13 +202,12 @@ class AgentEngine(
             if (llmResult.isFailure) {
                 val err = llmResult.exceptionOrNull()?.message ?: "connection error"
                 val fallback = if (prefs.hasAnyOnlineKey() || prefs.localServerEnabled || embeddedLlm.isModelDownloaded()) {
-                    "AI engine abhi unavailable hai ($err).\n" +
-                        "Offline quick commands abhi bhi kaam karenge — \"help\" likh kar dekhein."
+                    "AI engine abhi unavailable hai ($err). Offline quick commands abhi bhi kaam karenge."
                 } else {
-                    "Abhi na Local AI model downloaded hai aur na free API key set hai.\n" +
-                        "AI Keys tab khol kar 'Download Model' (Qwen3 0.6B ~328 MB, 100% offline free) dabayein YA Gemini/Groq/OpenRouter ki free key paste karein."
+                    "Sir, abhi Local AI model downloaded nahi hai aur na free API key set hai. Local / AI tab khol kar Qwen3 model download karein ya free API key add karein."
                 }
                 appendMessage(ChatMessage(sender = MessageSender.AGENT, text = fallback, sourceBadge = "OFFLINE"))
+                speakIfEnabled(fallback)
                 return
             }
 
@@ -189,7 +217,7 @@ class AgentEngine(
             if (action.type == "done" || action.type == "ask_user") {
                 val reply = action.params.optString("reply", action.params.optString("question", resp.text))
                 appendMessage(ChatMessage(sender = MessageSender.AGENT, text = reply, sourceBadge = resp.sourceName))
-                if (fromBackground) AgentForegroundService.postAlert(context, "PocketMuse", reply)
+                if (fromBackground) AgentForegroundService.postAlert(context, "J.A.R.V.I.S.", reply)
                 speakIfEnabled(reply)
                 return
             }
@@ -208,8 +236,9 @@ class AgentEngine(
             }
         }
 
-        val summary = scratchpad.lastOrNull() ?: "Task complete."
+        val summary = scratchpad.lastOrNull() ?: "Task complete, sir."
         appendMessage(ChatMessage(sender = MessageSender.AGENT, text = summary, sourceBadge = prefs.lastActiveSource))
+        speakIfEnabled(summary)
     }
 
     private fun requestApproval(
@@ -224,6 +253,9 @@ class AgentEngine(
         val pending = PendingApproval(id, desc, action, remainingSteps, originalGoal, sourceBadge)
         pendingApprovals[id] = pending
 
+        _visualState.value = JarvisVisualState.APPROVAL
+        JarvisSoundFx.playAlertChime(prefs.jarvisSfxEnabled)
+
         appendMessage(
             ChatMessage(
                 sender = MessageSender.APPROVAL,
@@ -233,6 +265,7 @@ class AgentEngine(
                 approvalResolved = false
             )
         )
+        speakIfEnabled("Sir, approval chahiye: $desc")
         if (fromBackground) {
             AgentForegroundService.postApprovalAlert(context, id, desc)
         }
@@ -278,8 +311,9 @@ class AgentEngine(
         val apps = controller.listInstalledApps().take(40).joinToString(", ") { it.first }
         val notes = memoryStore.loadNotes().take(8).joinToString(" | ") { it.content }
         return """
-            You are PocketMuse, a helpful personal AI agent running on an HONOR 600 Android 16 phone.
-            Understand Roman Urdu, Urdu, and English. Reply naturally in the user's language (short & clear).
+            You are J.A.R.V.I.S. (PocketMuse), the user's loyal, sharp, calm personal AI assistant running on their HONOR 600 Android 16 phone.
+            Address the user respectfully as "Sir" or "Boss". Understand Roman Urdu, Urdu, and English.
+            Keep replies short, crisp, and natural for speaking aloud by voice (1-2 short sentences max when chatting).
             ALWAYS respond with ONE valid JSON object only (no markdown fences, no extra text):
             {"thought":"brief reason","action":"ACTION_NAME","params":{...}}
 
@@ -364,26 +398,104 @@ class AgentEngine(
         appendMessage(
             ChatMessage(
                 sender = MessageSender.AGENT,
-                text = "Chat cleared. Kya madad karoon?",
-                sourceBadge = "READY"
+                text = "Memory log cleared, sir. Hukam karein — main sun raha hoon.",
+                sourceBadge = "J.A.R.V.I.S."
             )
         )
     }
 
+    fun testJarvisVoice() {
+        speakText("Good day Boss. J.A.R.V.I.S. voice systems are online and ready at your command.", force = true)
+    }
+
     private fun speakIfEnabled(text: String) {
         if (!prefs.voiceReplyEnabled) return
-        val spoken = text.take(260)
+        speakText(text, force = false, followUpListen = false)
+    }
+
+    fun speakText(text: String, force: Boolean = false, followUpListen: Boolean = false) {
+        if (!force && !prefs.voiceReplyEnabled) return
+        val spoken = text
+            .replace(Regex("""[•*_`#]"""), " ")
+            .replace(Regex("""https?://\S+"""), "link")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+            .take(320)
+        if (spoken.isEmpty()) return
+
+        pendingFollowUpListen = followUpListen
+        wakeEngine.pauseForSpeech()
+        _visualState.value = JarvisVisualState.SPEAKING
+
         scope.launch(Dispatchers.Main) {
+            val runSpeak = {
+                val engine = tts
+                if (engine != null) {
+                    applyJarvisVoiceTuning(engine)
+                    val uttId = "jarvis_${System.currentTimeMillis()}"
+                    engine.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, uttId)
+                } else {
+                    wakeEngine.resumeAfterSpeech(followUpListen)
+                }
+            }
             if (tts == null) {
                 tts = TextToSpeech(context) { status ->
                     if (status == TextToSpeech.SUCCESS) {
-                        tts?.language = Locale.getDefault()
-                        tts?.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "pm_tts")
+                        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                            override fun onStart(utteranceId: String?) {
+                                _visualState.value = JarvisVisualState.SPEAKING
+                            }
+
+                            override fun onDone(utteranceId: String?) {
+                                val nextFollow = pendingFollowUpListen
+                                pendingFollowUpListen = false
+                                wakeEngine.resumeAfterSpeech(nextFollow)
+                            }
+
+                            @Deprecated("Deprecated in Java")
+                            override fun onError(utteranceId: String?) {
+                                val nextFollow = pendingFollowUpListen
+                                pendingFollowUpListen = false
+                                wakeEngine.resumeAfterSpeech(nextFollow)
+                            }
+                        })
+                        runSpeak()
+                    } else {
+                        wakeEngine.resumeAfterSpeech(followUpListen)
                     }
                 }
             } else {
-                tts?.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "pm_tts")
+                runSpeak()
             }
+        }
+    }
+
+    private fun applyJarvisVoiceTuning(engine: TextToSpeech) {
+        val tag = prefs.voiceLangTag
+        val desiredLocale = when {
+            tag.isNotBlank() -> Locale.forLanguageTag(tag)
+            else -> Locale.UK // Classic crisp British JARVIS fallback when auto
+        }
+        val langResult = engine.setLanguage(desiredLocale)
+        if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+            engine.setLanguage(Locale.getDefault())
+        }
+        engine.setPitch(prefs.voicePitch)
+        engine.setSpeechRate(prefs.voiceRate)
+
+        // Pick a crisp male / high-quality network-free voice if installed
+        runCatching {
+            val best = engine.voices
+                ?.filter { it.locale.language == engine.voice?.locale?.language }
+                ?.sortedByDescending { v ->
+                    var score = 0
+                    val name = v.name.lowercase(Locale.ROOT)
+                    if (!v.isNetworkConnectionRequired) score += 2
+                    if (name.contains("male") || name.contains("en-gb-x-rjs") || name.contains("gbd") || name.contains("gbb")) score += 3
+                    score
+                }
+                ?.firstOrNull()
+            if (best != null) engine.voice = best
         }
     }
 }

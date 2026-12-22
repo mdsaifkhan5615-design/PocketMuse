@@ -72,8 +72,37 @@ class AppPrefs(context: Context) {
         set(value) = prefs.edit().putBoolean(KEY_SAFETY_GATE, value).apply()
 
     var voiceReplyEnabled: Boolean
-        get() = prefs.getBoolean(KEY_VOICE_REPLY, false)
+        get() = prefs.getBoolean(KEY_VOICE_REPLY, true)
         set(value) = prefs.edit().putBoolean(KEY_VOICE_REPLY, value).apply()
+
+    // J.A.R.V.I.S. Wake Word & Voice Settings
+    var wakeWordEnabled: Boolean
+        get() = prefs.getBoolean(KEY_WAKE_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_WAKE_ENABLED, value).apply()
+
+    var wakePhrasesCsv: String
+        get() = prefs.getString(KEY_WAKE_PHRASES, DEFAULT_WAKE_PHRASES) ?: DEFAULT_WAKE_PHRASES
+        set(value) = prefs.edit().putString(KEY_WAKE_PHRASES, value.trim().ifEmpty { DEFAULT_WAKE_PHRASES }).apply()
+
+    var jarvisSfxEnabled: Boolean
+        get() = prefs.getBoolean(KEY_JARVIS_SFX, true)
+        set(value) = prefs.edit().putBoolean(KEY_JARVIS_SFX, value).apply()
+
+    var voicePitch: Float
+        get() = prefs.getFloat(KEY_VOICE_PITCH, 0.90f)
+        set(value) = prefs.edit().putFloat(KEY_VOICE_PITCH, value.coerceIn(0.6f, 1.4f)).apply()
+
+    var voiceRate: Float
+        get() = prefs.getFloat(KEY_VOICE_RATE, 1.04f)
+        set(value) = prefs.edit().putFloat(KEY_VOICE_RATE, value.coerceIn(0.6f, 1.6f)).apply()
+
+    var voiceLangTag: String
+        get() = prefs.getString(KEY_VOICE_LANG, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_VOICE_LANG, value.trim()).apply()
+
+    var preferOfflineSpeech: Boolean
+        get() = prefs.getBoolean(KEY_OFFLINE_SPEECH, false)
+        set(value) = prefs.edit().putBoolean(KEY_OFFLINE_SPEECH, value).apply()
 
     var backgroundServiceEnabled: Boolean
         get() = prefs.getBoolean(KEY_BG_SERVICE, true)
@@ -175,6 +204,7 @@ class AppPrefs(context: Context) {
         const val DEFAULT_OPENROUTER_MODEL = "openrouter/free"
         const val DEFAULT_LOCAL_URL = "http://127.0.0.1:8080/v1/chat/completions"
         const val DEFAULT_LOCAL_MODEL = "gemma-3-1b-it"
+        const val DEFAULT_WAKE_PHRASES = "hey jarvis, jarvis, ok jarvis, sun jarvis, utho jarvis, hey muse, muse, جاروس"
 
         private const val KEY_BRAIN_MODE = "brain_mode"
         private const val KEY_GEMINI_KEY = "gemini_api_key"
@@ -191,6 +221,13 @@ class AppPrefs(context: Context) {
         private const val KEY_CUSTOM_MODEL = "custom_model"
         private const val KEY_SAFETY_GATE = "safety_gate_enabled"
         private const val KEY_VOICE_REPLY = "voice_reply_enabled"
+        private const val KEY_WAKE_ENABLED = "wake_word_enabled"
+        private const val KEY_WAKE_PHRASES = "wake_phrases_csv"
+        private const val KEY_JARVIS_SFX = "jarvis_sfx_enabled"
+        private const val KEY_VOICE_PITCH = "voice_pitch"
+        private const val KEY_VOICE_RATE = "voice_rate"
+        private const val KEY_VOICE_LANG = "voice_lang_tag"
+        private const val KEY_OFFLINE_SPEECH = "prefer_offline_speech"
         private const val KEY_BG_SERVICE = "background_service_enabled"
         private const val KEY_BATTERY_ALERT = "battery_alert_enabled"
         private const val KEY_EMBEDDED_MODEL_ID = "embedded_model_id"
