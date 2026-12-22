@@ -2,6 +2,7 @@ package com.pocketmuse.agent.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.pocketmuse.agent.ai.EmbeddedLocalLlm
 
 class AppPrefs(context: Context) {
 
@@ -81,6 +82,19 @@ class AppPrefs(context: Context) {
     var batteryAlertEnabled: Boolean
         get() = prefs.getBoolean(KEY_BATTERY_ALERT, true)
         set(value) = prefs.edit().putBoolean(KEY_BATTERY_ALERT, value).apply()
+
+    // Built-in Offline Local AI (Google LiteRT-LM)
+    var embeddedModelId: String
+        get() = prefs.getString(KEY_EMBEDDED_MODEL_ID, EmbeddedLocalLlm.MODEL_COMPACT_ID) ?: EmbeddedLocalLlm.MODEL_COMPACT_ID
+        set(value) = prefs.edit().putString(KEY_EMBEDDED_MODEL_ID, value).apply()
+
+    var embeddedCustomModelPath: String
+        get() = prefs.getString(KEY_EMBEDDED_CUSTOM_PATH, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_EMBEDDED_CUSTOM_PATH, value.trim()).apply()
+
+    var embeddedUseGpu: Boolean
+        get() = prefs.getBoolean(KEY_EMBEDDED_USE_GPU, true)
+        set(value) = prefs.edit().putBoolean(KEY_EMBEDDED_USE_GPU, value).apply()
 
     var lastActiveSource: String
         get() = prefs.getString(KEY_LAST_SOURCE, "OFFLINE") ?: "OFFLINE"
@@ -179,6 +193,9 @@ class AppPrefs(context: Context) {
         private const val KEY_VOICE_REPLY = "voice_reply_enabled"
         private const val KEY_BG_SERVICE = "background_service_enabled"
         private const val KEY_BATTERY_ALERT = "battery_alert_enabled"
+        private const val KEY_EMBEDDED_MODEL_ID = "embedded_model_id"
+        private const val KEY_EMBEDDED_CUSTOM_PATH = "embedded_custom_path"
+        private const val KEY_EMBEDDED_USE_GPU = "embedded_use_gpu"
         private const val KEY_LAST_SOURCE = "last_active_source"
 
         fun normalizeChatUrl(raw: String): String {

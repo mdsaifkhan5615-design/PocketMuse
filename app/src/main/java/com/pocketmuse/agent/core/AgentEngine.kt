@@ -2,6 +2,7 @@ package com.pocketmuse.agent.core
 
 import android.content.Context
 import android.speech.tts.TextToSpeech
+import com.pocketmuse.agent.ai.EmbeddedLocalLlm
 import com.pocketmuse.agent.ai.FreeLlmRouter
 import com.pocketmuse.agent.ai.LocalCommandEngine
 import com.pocketmuse.agent.data.AgentAction
@@ -33,6 +34,7 @@ class AgentEngine(
 ) {
     val controller = DeviceController(context, memoryStore, taskScheduler)
     val llmRouter = FreeLlmRouter(prefs)
+    val embeddedLlm = EmbeddedLocalLlm(context, prefs)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val pendingApprovals = ConcurrentHashMap<String, PendingApproval>()
@@ -92,7 +94,7 @@ class AgentEngine(
     }
 
     private suspend fun runGoal(userGoal: String, fromBackground: Boolean) {
-        // Phase 1: Try instant zero-cost offline command parser first in AUTO / OFFLINE_ONLY modes
+        // Phase 1: Try instant zero-cost offline command parser first in AUTO / OFFLINE_ONLY / LOCAL_LLM modes
         if (prefs.brainMode != BrainMode.ONLINE_ONLY) {
             val quick = LocalCommandEngine.parse(userGoal)
             if (quick != null) {
@@ -115,22 +117,27 @@ class AgentEngine(
             }
         }
 
-        // Phase 2: If OFFLINE_ONLY mode, stay 100% offline
+        // Phase 2: In OFFLINE_ONLY mode, use built-in LiteRT-LM model if downloaded
         if (prefs.brainMode == BrainMode.OFFLINE_ONLY) {
-            val msg = "Offline mode mein yeh command samajh nahi aaya.\nTry karein: \"help\" likhein, ya Settings mein free API key (Gemini/Groq/OpenRouter) ya local Termux llama.cpp server add karein."
-            appendMessage(ChatMessage(sender = MessageSender.AGENT, text = msg, sourceBadge = "OFFLINE"))
+            if (embeddedLlm.isModelDownloaded()) {
+                runLlmLoop(userGoal, maxSteps = 3, fromBackground = fromBackground, lastObservation = null, forceEmbeddedOnly = true)
+            } else {
+                val msg = "Offline Local AI model abhi download nahi hua.\nAI Keys tab mein upar 'Built-in Offline Local AI' par 'Download Model' dabayein (~328 MB ek baar) — phir internet ke bina poori AI chat aur control chalega!"
+                appendMessage(ChatMessage(sender = MessageSender.AGENT, text = msg, sourceBadge = "OFFLINE"))
+            }
             return
         }
 
-        // Phase 3: Multi-step Observe → Think → Act loop via Free API / Local LLM Server
-        runLlmLoop(userGoal, maxSteps = 5, fromBackground = fromBackground, lastObservation = null)
+        // Phase 3: Multi-step Observe → Think → Act loop via Embedded Local AI and/or Free APIs
+        runLlmLoop(userGoal, maxSteps = 5, fromBackground = fromBackground, lastObservation = null, forceEmbeddedOnly = false)
     }
 
     private suspend fun runLlmLoop(
         goal: String,
         maxSteps: Int,
         fromBackground: Boolean,
-        lastObservation: String?
+        lastObservation: String?,
+        forceEmbeddedOnly: Boolean = false
     ) {
         val scratchpad = mutableListOf<String>()
         if (!lastObservation.isNullOrBlank()) {
@@ -140,16 +147,37 @@ class AgentEngine(
         for (step in 1..maxSteps) {
             val sysPrompt = buildSystemPrompt()
             val userPrompt = buildStepPrompt(goal, scratchpad, step, maxSteps)
-            val llmResult = llmRouter.chat(sysPrompt, userPrompt)
+
+            val llmResult = when {
+                forceEmbeddedOnly -> embeddedLlm.generate(sysPrompt, userPrompt)
+                prefs.brainMode == BrainMode.LOCAL_LLM -> {
+                    val emb = if (embeddedLlm.isModelDownloaded()) embeddedLlm.generate(sysPrompt, userPrompt) else null
+                    if (emb != null && emb.isSuccess) emb else llmRouter.chat(sysPrompt, userPrompt)
+                }
+                prefs.brainMode == BrainMode.AUTO -> {
+                    // Prefer fast free online API if configured; fallback to built-in offline AI (and vice-versa if offline)
+                    val onlineFirst = if (prefs.hasAnyOnlineKey() || prefs.localServerEnabled) {
+                        llmRouter.chat(sysPrompt, userPrompt)
+                    } else null
+                    if (onlineFirst != null && onlineFirst.isSuccess) {
+                        onlineFirst
+                    } else if (embeddedLlm.isModelDownloaded()) {
+                        embeddedLlm.generate(sysPrompt, userPrompt)
+                    } else {
+                        onlineFirst ?: Result.failure(IllegalStateException("No AI model configured"))
+                    }
+                }
+                else -> llmRouter.chat(sysPrompt, userPrompt)
+            }
 
             if (llmResult.isFailure) {
                 val err = llmResult.exceptionOrNull()?.message ?: "connection error"
-                val fallback = if (prefs.hasAnyOnlineKey() || prefs.localServerEnabled) {
-                    "Online/Local AI abhi unreachable hai ($err).\n" +
-                        "Offline commands abhi bhi kaam karenge — \"help\" likh kar dekhein."
+                val fallback = if (prefs.hasAnyOnlineKey() || prefs.localServerEnabled || embeddedLlm.isModelDownloaded()) {
+                    "AI engine abhi unavailable hai ($err).\n" +
+                        "Offline quick commands abhi bhi kaam karenge — \"help\" likh kar dekhein."
                 } else {
-                    "Abhi koi free API key ya Local AI server set nahi hai.\n" +
-                        "Settings tab mein jaakar Google AI Studio (Gemini Free), Groq Free, ya OpenRouter Free ki $0 key add karein — ya offline commands use karein (\"help\")."
+                    "Abhi na Local AI model downloaded hai aur na free API key set hai.\n" +
+                        "AI Keys tab khol kar 'Download Model' (Qwen3 0.6B ~328 MB, 100% offline free) dabayein YA Gemini/Groq/OpenRouter ki free key paste karein."
                 }
                 appendMessage(ChatMessage(sender = MessageSender.AGENT, text = fallback, sourceBadge = "OFFLINE"))
                 return

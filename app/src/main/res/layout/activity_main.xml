@@ -506,6 +506,152 @@
                 android:orientation="vertical"
                 android:padding="14dp">
 
+                <!-- Built-in Offline Local AI (Google LiteRT-LM) -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="12dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="14dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Built-in Offline Local AI (Qwen3-0.6B)"
+                        android:textColor="@color/accent_emerald"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:paddingTop="3dp"
+                        android:text="App ke andar direct chalta hai (Google LiteRT-LM). No Termux, no API key, no internet — bas ek baar model download karein!"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="12sp" />
+
+                    <RadioGroup
+                        android:id="@+id/rgLocalModel"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingTop="6dp">
+
+                        <RadioButton
+                            android:id="@+id/rbModelCompact"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="Qwen3 0.6B Compact (~328 MB • Recommended)"
+                            android:textColor="@color/text_primary"
+                            android:textSize="12.5sp" />
+
+                        <RadioButton
+                            android:id="@+id/rbModelStandard"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="Qwen3 0.6B Standard (~585 MB • CPU/GPU)"
+                            android:textColor="@color/text_primary"
+                            android:textSize="12.5sp" />
+                    </RadioGroup>
+
+                    <CheckBox
+                        android:id="@+id/cbEmbeddedGpu"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Use GPU Acceleration (Adreno 722 • auto CPU fallback)"
+                        android:textColor="@color/text_primary"
+                        android:textSize="12.5sp" />
+
+                    <TextView
+                        android:id="@+id/tvLocalAiStatus"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:background="@color/bg_surface"
+                        android:padding="10dp"
+                        android:text="Status: Checking..."
+                        android:textColor="@color/accent_cyan"
+                        android:textSize="12sp" />
+
+                    <ProgressBar
+                        android:id="@+id/pbLocalDownload"
+                        style="?android:attr/progressBarStyleHorizontal"
+                        android:layout_width="match_parent"
+                        android:layout_height="8dp"
+                        android:layout_marginTop="8dp"
+                        android:max="100"
+                        android:progress="0"
+                        android:visibility="gone" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnDownloadLocal"
+                            android:layout_width="0dp"
+                            android:layout_height="42dp"
+                            android:layout_weight="1"
+                            android:backgroundTint="@color/accent_emerald"
+                            android:text="Download Model"
+                            android:textAllCaps="false"
+                            android:textColor="@color/text_dark"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <Space
+                            android:layout_width="8dp"
+                            android:layout_height="1dp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnLoadLocal"
+                            android:layout_width="0dp"
+                            android:layout_height="42dp"
+                            android:layout_weight="1"
+                            android:backgroundTint="@color/accent_cyan"
+                            android:text="Load Local AI"
+                            android:textAllCaps="false"
+                            android:textColor="@color/text_dark"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnTestEmbedded"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_weight="1"
+                            android:text="Test AI"
+                            android:textAllCaps="false"
+                            android:textColor="@color/accent_cyan"
+                            android:textSize="12sp" />
+
+                        <Space
+                            android:layout_width="8dp"
+                            android:layout_height="1dp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnDeleteLocal"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_weight="1"
+                            android:text="Delete / Cancel"
+                            android:textAllCaps="false"
+                            android:textColor="@color/accent_rose"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+                </LinearLayout>
+
                 <!-- Brain Mode -->
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -941,7 +1087,7 @@
             android:layout_height="match_parent"
             android:layout_weight="1"
             android:gravity="center"
-            android:text="AI Keys"
+            android:text="Local / AI"
             android:textColor="@color/text_secondary"
             android:textSize="13sp"
             android:textStyle="bold" />

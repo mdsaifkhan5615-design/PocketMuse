@@ -23,6 +23,8 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.button.MaterialButton
 import com.pocketmuse.agent.PocketMuseApp
 import com.pocketmuse.agent.R
+import com.pocketmuse.agent.ai.EmbeddedLocalLlm
+import com.pocketmuse.agent.ai.LocalAiStatus
 import com.pocketmuse.agent.data.AppPrefs
 import com.pocketmuse.agent.data.BrainMode
 import com.pocketmuse.agent.data.ProviderSlot
@@ -91,6 +93,23 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        lifecycleScope.launch {
+            app.agentEngine.embeddedLlm.uiState.collect { st ->
+                runOnUiThread {
+                    binding.tvLocalAiStatus.text = "Status: ${st.detail}"
+                    binding.pbLocalDownload.visibility =
+                        if (st.status == LocalAiStatus.DOWNLOADING) View.VISIBLE else View.GONE
+                    binding.pbLocalDownload.progress = st.progressPct
+                    binding.btnDownloadLocal.isEnabled =
+                        st.status != LocalAiStatus.DOWNLOADING && st.status != LocalAiStatus.LOADING
+                    binding.btnLoadLocal.text =
+                        if (st.status == LocalAiStatus.LOADED) "Unload AI" else "Load Local AI"
+                    binding.btnLoadLocal.isEnabled =
+                        st.status != LocalAiStatus.DOWNLOADING && st.status != LocalAiStatus.LOADING
+                }
+            }
+        }
+
         refreshChat()
         refreshTasksAndNotes()
         refreshSetupStatus()
@@ -101,6 +120,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         refreshSetupStatus()
         updateHeaderPill()
+        app.agentEngine.embeddedLlm.refreshStateFromDisk()
     }
 
     private fun setupHeaderAndTabs() {
@@ -130,10 +150,15 @@ class MainActivity : AppCompatActivity() {
 
         if (index == 1) refreshTasksAndNotes()
         if (index == 2) refreshSetupStatus()
+        if (index == 3) app.agentEngine.embeddedLlm.refreshStateFromDisk()
     }
 
     private fun updateHeaderPill() {
-        binding.tvModePill.text = app.prefs.brainMode.shortTag
+        binding.tvModePill.text = if (app.agentEngine.embeddedLlm.isLoaded() && app.prefs.brainMode == BrainMode.OFFLINE_ONLY) {
+            "LOCAL AI"
+        } else {
+            app.prefs.brainMode.shortTag
+        }
     }
 
     private fun setupChat() {
@@ -400,9 +425,13 @@ class MainActivity : AppCompatActivity() {
         val bg = if (AgentForegroundService.isRunning) "RUNNING" else "STOPPED"
         val mic = if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) "OK" else "Missing"
         val call = if (ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) "OK" else "Missing"
+        val localAi = if (app.agentEngine.embeddedLlm.isLoaded()) "LOADED"
+        else if (app.agentEngine.embeddedLlm.isModelDownloaded()) "DOWNLOADED"
+        else "NOT DOWNLOADED"
 
         binding.tvSetupStatus.text =
-            "Accessibility (Apps Control): $acc\n" +
+            "Built-in Local AI: $localAi\n" +
+                "Accessibility (Apps Control): $acc\n" +
                 "Notification Reader: $notif\n" +
                 "Battery Mode: $batt\n" +
                 "Background Agent: $bg\n" +
@@ -411,6 +440,70 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupSettingsTab() {
         val p = app.prefs
+        val emb = app.agentEngine.embeddedLlm
+
+        if (p.embeddedModelId == EmbeddedLocalLlm.MODEL_STANDARD_ID) {
+            binding.rbModelStandard.isChecked = true
+        } else {
+            binding.rbModelCompact.isChecked = true
+        }
+        binding.cbEmbeddedGpu.isChecked = p.embeddedUseGpu
+
+        binding.rgLocalModel.setOnCheckedChangeListener { _, checkedId ->
+            p.embeddedModelId = if (checkedId == R.id.rbModelStandard) {
+                EmbeddedLocalLlm.MODEL_STANDARD_ID
+            } else {
+                EmbeddedLocalLlm.MODEL_COMPACT_ID
+            }
+            emb.refreshStateFromDisk()
+        }
+        binding.cbEmbeddedGpu.setOnCheckedChangeListener { _, isChecked ->
+            p.embeddedUseGpu = isChecked
+        }
+
+        binding.btnDownloadLocal.setOnClickListener {
+            saveSettingsFromUi()
+            lifecycleScope.launch {
+                val res = emb.downloadSelectedModel()
+                if (res.isSuccess) {
+                    Toast.makeText(this@MainActivity, "Model downloaded! Loading...", Toast.LENGTH_SHORT).show()
+                    emb.loadModel()
+                }
+            }
+        }
+        binding.btnLoadLocal.setOnClickListener {
+            saveSettingsFromUi()
+            lifecycleScope.launch {
+                if (emb.isLoaded()) {
+                    emb.unload()
+                    updateHeaderPill()
+                } else {
+                    emb.loadModel()
+                    updateHeaderPill()
+                }
+            }
+        }
+        binding.btnTestEmbedded.setOnClickListener {
+            binding.tvTestResult.text = "Testing built-in Local AI..."
+            lifecycleScope.launch {
+                val res = emb.generate("Reply briefly in 5 words or less.", "Say hello!")
+                binding.tvTestResult.text = res.fold(
+                    onSuccess = { "OK (${it.sourceName}): ${it.text}" },
+                    onFailure = { "LOCAL AI FAILED: ${it.message}" }
+                )
+            }
+        }
+        binding.btnDeleteLocal.setOnClickListener {
+            if (emb.uiState.value.status == LocalAiStatus.DOWNLOADING) {
+                emb.cancelDownload()
+            } else {
+                lifecycleScope.launch {
+                    emb.deleteModel()
+                    Toast.makeText(this@MainActivity, "Local model deleted", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
         when (p.brainMode) {
             BrainMode.AUTO -> binding.rbAuto.isChecked = true
             BrainMode.OFFLINE_ONLY -> binding.rbOffline.isChecked = true
@@ -493,6 +586,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun saveSettingsFromUi() {
         val p = app.prefs
+        p.embeddedModelId = if (binding.rbModelStandard.isChecked) {
+            EmbeddedLocalLlm.MODEL_STANDARD_ID
+        } else {
+            EmbeddedLocalLlm.MODEL_COMPACT_ID
+        }
+        p.embeddedUseGpu = binding.cbEmbeddedGpu.isChecked
         p.brainMode = when (binding.rgMode.checkedRadioButtonId) {
             R.id.rbOffline -> BrainMode.OFFLINE_ONLY
             R.id.rbLocalLlm -> BrainMode.LOCAL_LLM

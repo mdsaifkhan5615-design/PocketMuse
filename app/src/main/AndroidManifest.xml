@@ -59,6 +59,10 @@
         android:theme="@style/Theme.PocketMuse"
         tools:targetApi="35">
 
+        <!-- Optional GPU acceleration (OpenCL on Snapdragon / Adreno 722) for built-in LiteRT-LM -->
+        <uses-native-library android:name="libvndksupport.so" android:required="false" />
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
+
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"
