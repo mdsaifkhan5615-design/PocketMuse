@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_primary">#0B1016</color>
+    <color name="bg_surface">#131A24</color>
+    <color name="bg_card">#1A2331</color>
+    <color name="border_subtle">#273447</color>
+    <color name="accent_cyan">#22D3EE</color>
+    <color name="accent_cyan_dim">#14323B</color>
+    <color name="accent_emerald">#34D399</color>
+    <color name="accent_emerald_dim">#123027</color>
+    <color name="accent_amber">#FBBF24</color>
+    <color name="accent_amber_dim">#352A11</color>
+    <color name="accent_rose">#FB7185</color>
+    <color name="text_primary">#F1F5F9</color>
+    <color name="text_secondary">#94A3B8</color>
+    <color name="text_dark">#081018</color>
+    <color name="bubble_user">#143846</color>
+    <color name="bubble_agent">#172130</color>
+    <color name="bubble_approval">#2E2312</color>
+    <color name="ic_launcher_bg">#0C1924</color>
+</resources>

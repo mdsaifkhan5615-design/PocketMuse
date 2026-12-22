@@ -1,0 +1,535 @@
+package com.pocketmuse.agent.ui
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
+import android.speech.RecognizerIntent
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.LinearLayoutManager
+import com.google.android.material.button.MaterialButton
+import com.pocketmuse.agent.PocketMuseApp
+import com.pocketmuse.agent.R
+import com.pocketmuse.agent.data.AppPrefs
+import com.pocketmuse.agent.data.BrainMode
+import com.pocketmuse.agent.data.ProviderSlot
+import com.pocketmuse.agent.data.ScheduledTask
+import com.pocketmuse.agent.databinding.ActivityMainBinding
+import com.pocketmuse.agent.services.AgentAccessibilityService
+import com.pocketmuse.agent.services.AgentForegroundService
+import com.pocketmuse.agent.services.AgentNotificationListener
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var binding: ActivityMainBinding
+    private lateinit var app: PocketMuseApp
+    private lateinit var chatAdapter: ChatAdapter
+
+    private val voiceLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+            if (res.resultCode == RESULT_OK) {
+                val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+                if (!spoken.isNullOrBlank()) {
+                    app.agentEngine.submitUserMessage(spoken)
+                }
+            }
+        }
+
+    private val permsLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            refreshSetupStatus()
+            Toast.makeText(this, "Permissions updated", Toast.LENGTH_SHORT).show()
+        }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+        app = application as PocketMuseApp
+
+        setupHeaderAndTabs()
+        setupChat()
+        setupTasksTab()
+        setupHonorTab()
+        setupSettingsTab()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            permsLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+        }
+
+        if (app.prefs.backgroundServiceEnabled) {
+            AgentForegroundService.start(this)
+        }
+
+        lifecycleScope.launch {
+            app.agentEngine.events.collect {
+                runOnUiThread {
+                    refreshChat()
+                    refreshTasksAndNotes()
+                    updateHeaderPill()
+                }
+            }
+        }
+
+        refreshChat()
+        refreshTasksAndNotes()
+        refreshSetupStatus()
+        updateHeaderPill()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshSetupStatus()
+        updateHeaderPill()
+    }
+
+    private fun setupHeaderAndTabs() {
+        binding.btnClearChat.setOnClickListener {
+            app.agentEngine.clearHistory()
+        }
+        binding.tvModePill.setOnClickListener { selectTab(3) }
+
+        binding.navChat.setOnClickListener { selectTab(0) }
+        binding.navTasks.setOnClickListener { selectTab(1) }
+        binding.navSetup.setOnClickListener { selectTab(2) }
+        binding.navSettings.setOnClickListener { selectTab(3) }
+    }
+
+    private fun selectTab(index: Int) {
+        binding.tabChat.visibility = if (index == 0) View.VISIBLE else View.GONE
+        binding.tabTasks.visibility = if (index == 1) View.VISIBLE else View.GONE
+        binding.tabSetup.visibility = if (index == 2) View.VISIBLE else View.GONE
+        binding.tabSettings.visibility = if (index == 3) View.VISIBLE else View.GONE
+
+        val active = ContextCompat.getColor(this, R.color.accent_cyan)
+        val inactive = ContextCompat.getColor(this, R.color.text_secondary)
+        binding.navChat.setTextColor(if (index == 0) active else inactive)
+        binding.navTasks.setTextColor(if (index == 1) active else inactive)
+        binding.navSetup.setTextColor(if (index == 2) active else inactive)
+        binding.navSettings.setTextColor(if (index == 3) active else inactive)
+
+        if (index == 1) refreshTasksAndNotes()
+        if (index == 2) refreshSetupStatus()
+    }
+
+    private fun updateHeaderPill() {
+        binding.tvModePill.text = app.prefs.brainMode.shortTag
+    }
+
+    private fun setupChat() {
+        chatAdapter = ChatAdapter(
+            onApprove = { id -> app.agentEngine.resolveApproval(id, true) },
+            onCancel = { id -> app.agentEngine.resolveApproval(id, false) }
+        )
+        binding.rvChat.layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true }
+        binding.rvChat.adapter = chatAdapter
+
+        val quickChips = listOf(
+            "Battery" to "battery kitni hai",
+            "Torch ON" to "torch on",
+            "Torch OFF" to "torch off",
+            "Notifications" to "notifications parho",
+            "Read Screen" to "screen par kya hai",
+            "Notes" to "notes dikhao",
+            "Help" to "help"
+        )
+        for ((label, cmd) in quickChips) {
+            val tv = TextView(this).apply {
+                text = label
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.accent_cyan))
+                textSize = 12f
+                setBackgroundResource(R.drawable.bg_pill_cyan)
+                setPadding(28, 12, 28, 12)
+                setOnClickListener { app.agentEngine.submitUserMessage(cmd) }
+            }
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = 12 }
+            binding.chipRow.addView(tv, lp)
+        }
+
+        val send = {
+            val text = binding.etCommand.text.toString().trim()
+            if (text.isNotEmpty()) {
+                binding.etCommand.setText("")
+                app.agentEngine.submitUserMessage(text)
+            }
+        }
+        binding.btnSend.setOnClickListener { send() }
+        binding.etCommand.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEND) {
+                send()
+                true
+            } else false
+        }
+        binding.btnVoice.setOnClickListener { launchVoiceInput() }
+    }
+
+    private fun launchVoiceInput() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "PocketMuse ko command bolein...")
+        }
+        runCatching { voiceLauncher.launch(intent) }
+            .onFailure { Toast.makeText(this, "Voice input available nahi hai", Toast.LENGTH_SHORT).show() }
+    }
+
+    private fun refreshChat() {
+        val msgs = app.memoryStore.loadMessages()
+        chatAdapter.submitList(msgs)
+        if (msgs.isNotEmpty()) {
+            binding.rvChat.scrollToPosition(msgs.lastIndex)
+        }
+    }
+
+    private fun setupTasksTab() {
+        binding.btnAddTask.setOnClickListener {
+            val title = binding.etTaskTitle.text.toString().trim()
+            if (title.isEmpty()) {
+                Toast.makeText(this, "Task title likhein", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val cmdInput = binding.etTaskCommand.text.toString().trim()
+            val delayMin = binding.etTaskDelay.text.toString().toLongOrNull()?.coerceAtLeast(1L) ?: 10L
+            val repeatMin = binding.etTaskRepeat.text.toString().toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+            val task = ScheduledTask(
+                id = UUID.randomUUID().toString(),
+                title = title,
+                command = cmdInput.ifBlank { "speak:$title" },
+                triggerAtMillis = System.currentTimeMillis() + delayMin * 60_000L,
+                repeatMinutes = repeatMin,
+                enabled = true
+            )
+            app.memoryStore.saveTask(task)
+            app.taskScheduler.schedule(task)
+            binding.etTaskTitle.setText("")
+            binding.etTaskCommand.setText("")
+            refreshTasksAndNotes()
+            Toast.makeText(this, "Background task scheduled!", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnAddNote.setOnClickListener {
+            val c = binding.etNewNote.text.toString().trim()
+            if (c.isNotEmpty()) {
+                app.memoryStore.addNote(c)
+                binding.etNewNote.setText("")
+                refreshTasksAndNotes()
+            }
+        }
+    }
+
+    private fun refreshTasksAndNotes() {
+        val fmt = SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault())
+
+        binding.llTaskList.removeAllViews()
+        val tasks = app.memoryStore.loadTasks()
+        if (tasks.isEmpty()) {
+            binding.llTaskList.addView(emptyHint("Koi scheduled task nahi hai."))
+        } else {
+            tasks.forEach { t ->
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setBackgroundResource(R.drawable.bg_card)
+                    setPadding(28, 22, 20, 22)
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                }
+                val info = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val statusTag = if (t.enabled) "ACTIVE" else "DONE"
+                val repeatTag = if (t.repeatMinutes > 0) " • Every ${t.repeatMinutes}m" else ""
+                info.addView(TextView(this).apply {
+                    text = t.title
+                    setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+                    textSize = 14f
+                })
+                info.addView(TextView(this).apply {
+                    text = "$statusTag • ${fmt.format(Date(t.triggerAtMillis))}$repeatTag"
+                    setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
+                    textSize = 11.5f
+                })
+                val del = MaterialButton(this).apply {
+                    text = "Del"
+                    isAllCaps = false
+                    textSize = 11f
+                    setBackgroundColor(ContextCompat.getColor(this@MainActivity, R.color.bg_surface))
+                    setTextColor(ContextCompat.getColor(this@MainActivity, R.color.accent_rose))
+                    setOnClickListener {
+                        app.taskScheduler.cancel(t.id)
+                        app.memoryStore.deleteTask(t.id)
+                        refreshTasksAndNotes()
+                    }
+                }
+                card.addView(info)
+                card.addView(del)
+                val lp = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = 12 }
+                binding.llTaskList.addView(card, lp)
+            }
+        }
+
+        binding.llNoteList.removeAllViews()
+        val notes = app.memoryStore.loadNotes()
+        if (notes.isEmpty()) {
+            binding.llNoteList.addView(emptyHint("Koi saved note nahi hai."))
+        } else {
+            notes.forEach { n ->
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setBackgroundResource(R.drawable.bg_card)
+                    setPadding(28, 20, 20, 20)
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                }
+                val tv = TextView(this).apply {
+                    text = n.content
+                    setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+                    textSize = 13.5f
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val del = MaterialButton(this).apply {
+                    text = "X"
+                    textSize = 11f
+                    setBackgroundColor(ContextCompat.getColor(this@MainActivity, R.color.bg_surface))
+                    setTextColor(ContextCompat.getColor(this@MainActivity, R.color.accent_rose))
+                    setOnClickListener {
+                        app.memoryStore.deleteNote(n.id)
+                        refreshTasksAndNotes()
+                    }
+                }
+                card.addView(tv)
+                card.addView(del)
+                val lp = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = 10 }
+                binding.llNoteList.addView(card, lp)
+            }
+        }
+    }
+
+    private fun emptyHint(text: String): TextView = TextView(this).apply {
+        this.text = text
+        setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
+        textSize = 12.5f
+        setPadding(4, 6, 4, 10)
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun setupHonorTab() {
+        binding.btnPermAccessibility.setOnClickListener {
+            runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        }
+        binding.btnPermNotifications.setOnClickListener {
+            runCatching { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+        }
+        binding.btnPermBattery.setOnClickListener {
+            runCatching {
+                startActivity(
+                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                        data = Uri.parse("package:$packageName")
+                    }
+                )
+            }.onFailure {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            }
+        }
+        binding.btnPermAppInfo.setOnClickListener {
+            runCatching {
+                startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.parse("package:$packageName")
+                    }
+                )
+            }
+        }
+        binding.btnPermRuntime.setOnClickListener {
+            val perms = mutableListOf(
+                Manifest.permission.RECORD_AUDIO,
+                Manifest.permission.CALL_PHONE,
+                Manifest.permission.SEND_SMS,
+                Manifest.permission.READ_CONTACTS
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                perms.add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            permsLauncher.launch(perms.toTypedArray())
+        }
+        binding.btnStartBg.setOnClickListener {
+            app.prefs.backgroundServiceEnabled = true
+            AgentForegroundService.start(this)
+            refreshSetupStatus()
+            Toast.makeText(this, "Background service ON", Toast.LENGTH_SHORT).show()
+        }
+        binding.btnStopBg.setOnClickListener {
+            app.prefs.backgroundServiceEnabled = false
+            AgentForegroundService.stop(this)
+            refreshSetupStatus()
+            Toast.makeText(this, "Background service paused", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun refreshSetupStatus() {
+        val acc = if (AgentAccessibilityService.isConnected()) "ON" else "OFF"
+        val notif = if (AgentNotificationListener.isConnected()) "ON" else "OFF"
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        val batt = if (pm.isIgnoringBatteryOptimizations(packageName)) "Unrestricted" else "Restricted"
+        val bg = if (AgentForegroundService.isRunning) "RUNNING" else "STOPPED"
+        val mic = if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) "OK" else "Missing"
+        val call = if (ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) "OK" else "Missing"
+
+        binding.tvSetupStatus.text =
+            "Accessibility (Apps Control): $acc\n" +
+                "Notification Reader: $notif\n" +
+                "Battery Mode: $batt\n" +
+                "Background Agent: $bg\n" +
+                "Mic: $mic  |  Call: $call"
+    }
+
+    private fun setupSettingsTab() {
+        val p = app.prefs
+        when (p.brainMode) {
+            BrainMode.AUTO -> binding.rbAuto.isChecked = true
+            BrainMode.OFFLINE_ONLY -> binding.rbOffline.isChecked = true
+            BrainMode.LOCAL_LLM -> binding.rbLocalLlm.isChecked = true
+            BrainMode.ONLINE_ONLY -> binding.rbOnline.isChecked = true
+        }
+        binding.cbSafety.isChecked = p.safetyGateEnabled
+        binding.cbVoiceReply.isChecked = p.voiceReplyEnabled
+        binding.cbBatteryAlert.isChecked = p.batteryAlertEnabled
+
+        binding.etGeminiKey.setText(p.geminiApiKey)
+        binding.etGeminiModel.setText(p.geminiModel)
+        binding.etGroqKey.setText(p.groqApiKey)
+        binding.etGroqModel.setText(p.groqModel)
+        binding.etOrKey.setText(p.openRouterApiKey)
+        binding.etOrModel.setText(p.openRouterModel)
+        binding.cbLocalEnabled.isChecked = p.localServerEnabled
+        binding.etLocalUrl.setText(p.localServerUrl)
+        binding.etLocalModel.setText(p.localServerModel)
+
+        binding.btnGetGemini.setOnClickListener { openUrl("https://aistudio.google.com/app/apikey") }
+        binding.btnGetGroq.setOnClickListener { openUrl("https://console.groq.com/keys") }
+        binding.btnGetOr.setOnClickListener { openUrl("https://openrouter.ai/settings/keys") }
+
+        binding.btnSaveSettings.setOnClickListener {
+            saveSettingsFromUi()
+            Toast.makeText(this, "Settings saved!", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnTestGemini.setOnClickListener {
+            saveSettingsFromUi()
+            testSlot(
+                ProviderSlot(
+                    "gemini",
+                    "GEMINI FREE",
+                    AppPrefs.GEMINI_OPENAI_URL,
+                    p.geminiApiKey,
+                    p.geminiModel
+                )
+            )
+        }
+        binding.btnTestGroq.setOnClickListener {
+            saveSettingsFromUi()
+            testSlot(
+                ProviderSlot(
+                    "groq",
+                    "GROQ FREE",
+                    AppPrefs.GROQ_OPENAI_URL,
+                    p.groqApiKey,
+                    p.groqModel
+                )
+            )
+        }
+        binding.btnTestOr.setOnClickListener {
+            saveSettingsFromUi()
+            testSlot(
+                ProviderSlot(
+                    "openrouter",
+                    "OPENROUTER FREE",
+                    AppPrefs.OPENROUTER_OPENAI_URL,
+                    p.openRouterApiKey,
+                    p.openRouterModel
+                )
+            )
+        }
+        binding.btnTestLocal.setOnClickListener {
+            saveSettingsFromUi()
+            testSlot(
+                ProviderSlot(
+                    "local_llm",
+                    "LOCAL LLM",
+                    AppPrefs.normalizeChatUrl(p.localServerUrl),
+                    "local",
+                    p.localServerModel,
+                    isLocal = true
+                )
+            )
+        }
+    }
+
+    private fun saveSettingsFromUi() {
+        val p = app.prefs
+        p.brainMode = when (binding.rgMode.checkedRadioButtonId) {
+            R.id.rbOffline -> BrainMode.OFFLINE_ONLY
+            R.id.rbLocalLlm -> BrainMode.LOCAL_LLM
+            R.id.rbOnline -> BrainMode.ONLINE_ONLY
+            else -> BrainMode.AUTO
+        }
+        p.safetyGateEnabled = binding.cbSafety.isChecked
+        p.voiceReplyEnabled = binding.cbVoiceReply.isChecked
+        p.batteryAlertEnabled = binding.cbBatteryAlert.isChecked
+
+        p.geminiApiKey = binding.etGeminiKey.text.toString()
+        p.geminiModel = binding.etGeminiModel.text.toString()
+        p.groqApiKey = binding.etGroqKey.text.toString()
+        p.groqModel = binding.etGroqModel.text.toString()
+        p.openRouterApiKey = binding.etOrKey.text.toString()
+        p.openRouterModel = binding.etOrModel.text.toString()
+        p.localServerEnabled = binding.cbLocalEnabled.isChecked
+        p.localServerUrl = binding.etLocalUrl.text.toString()
+        p.localServerModel = binding.etLocalModel.text.toString()
+        updateHeaderPill()
+    }
+
+    private fun testSlot(slot: ProviderSlot) {
+        if (!slot.isLocal && slot.apiKey.isBlank()) {
+            binding.tvTestResult.text = "${slot.displayName}: Pehle free API key paste karein."
+            return
+        }
+        binding.tvTestResult.text = "Testing ${slot.displayName}..."
+        lifecycleScope.launch {
+            val res = app.agentEngine.llmRouter.testSlot(slot)
+            binding.tvTestResult.text = res.getOrElse {
+                "FAILED (${slot.displayName}): ${it.message}"
+            }
+        }
+    }
+
+    private fun openUrl(url: String) {
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+    }
+}

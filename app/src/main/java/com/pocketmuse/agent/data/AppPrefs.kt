@@ -1,0 +1,194 @@
+package com.pocketmuse.agent.data
+
+import android.content.Context
+import android.content.SharedPreferences
+
+class AppPrefs(context: Context) {
+
+    private val prefs: SharedPreferences =
+        context.getSharedPreferences("pocketmuse_prefs", Context.MODE_PRIVATE)
+
+    var brainMode: BrainMode
+        get() = BrainMode.fromName(prefs.getString(KEY_BRAIN_MODE, BrainMode.AUTO.name))
+        set(value) = prefs.edit().putString(KEY_BRAIN_MODE, value.name).apply()
+
+    // Google AI Studio (Gemini Free Tier — no credit card)
+    var geminiApiKey: String
+        get() = prefs.getString(KEY_GEMINI_KEY, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_GEMINI_KEY, value.trim()).apply()
+
+    var geminiModel: String
+        get() = prefs.getString(KEY_GEMINI_MODEL, DEFAULT_GEMINI_MODEL) ?: DEFAULT_GEMINI_MODEL
+        set(value) = prefs.edit().putString(KEY_GEMINI_MODEL, value.trim().ifEmpty { DEFAULT_GEMINI_MODEL }).apply()
+
+    // Groq Free Tier — no credit card
+    var groqApiKey: String
+        get() = prefs.getString(KEY_GROQ_KEY, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_GROQ_KEY, value.trim()).apply()
+
+    var groqModel: String
+        get() = prefs.getString(KEY_GROQ_MODEL, DEFAULT_GROQ_MODEL) ?: DEFAULT_GROQ_MODEL
+        set(value) = prefs.edit().putString(KEY_GROQ_MODEL, value.trim().ifEmpty { DEFAULT_GROQ_MODEL }).apply()
+
+    // OpenRouter Free Models Router — no credit card
+    var openRouterApiKey: String
+        get() = prefs.getString(KEY_OPENROUTER_KEY, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_OPENROUTER_KEY, value.trim()).apply()
+
+    var openRouterModel: String
+        get() = prefs.getString(KEY_OPENROUTER_MODEL, DEFAULT_OPENROUTER_MODEL) ?: DEFAULT_OPENROUTER_MODEL
+        set(value) = prefs.edit().putString(KEY_OPENROUTER_MODEL, value.trim().ifEmpty { DEFAULT_OPENROUTER_MODEL }).apply()
+
+    // Local OpenAI-compatible Server (e.g. Termux llama.cpp / PocketPal / Ollama)
+    var localServerUrl: String
+        get() = prefs.getString(KEY_LOCAL_URL, DEFAULT_LOCAL_URL) ?: DEFAULT_LOCAL_URL
+        set(value) = prefs.edit().putString(KEY_LOCAL_URL, value.trim()).apply()
+
+    var localServerModel: String
+        get() = prefs.getString(KEY_LOCAL_MODEL, DEFAULT_LOCAL_MODEL) ?: DEFAULT_LOCAL_MODEL
+        set(value) = prefs.edit().putString(KEY_LOCAL_MODEL, value.trim()).apply()
+
+    var localServerEnabled: Boolean
+        get() = prefs.getBoolean(KEY_LOCAL_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_LOCAL_ENABLED, value).apply()
+
+    // Custom OpenAI-compatible free provider (Cloudflare Workers AI, SambaNova, etc.)
+    var customUrl: String
+        get() = prefs.getString(KEY_CUSTOM_URL, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_CUSTOM_URL, value.trim()).apply()
+
+    var customApiKey: String
+        get() = prefs.getString(KEY_CUSTOM_KEY, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_CUSTOM_KEY, value.trim()).apply()
+
+    var customModel: String
+        get() = prefs.getString(KEY_CUSTOM_MODEL, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_CUSTOM_MODEL, value.trim()).apply()
+
+    // Safety & UX
+    var safetyGateEnabled: Boolean
+        get() = prefs.getBoolean(KEY_SAFETY_GATE, true)
+        set(value) = prefs.edit().putBoolean(KEY_SAFETY_GATE, value).apply()
+
+    var voiceReplyEnabled: Boolean
+        get() = prefs.getBoolean(KEY_VOICE_REPLY, false)
+        set(value) = prefs.edit().putBoolean(KEY_VOICE_REPLY, value).apply()
+
+    var backgroundServiceEnabled: Boolean
+        get() = prefs.getBoolean(KEY_BG_SERVICE, true)
+        set(value) = prefs.edit().putBoolean(KEY_BG_SERVICE, value).apply()
+
+    var batteryAlertEnabled: Boolean
+        get() = prefs.getBoolean(KEY_BATTERY_ALERT, true)
+        set(value) = prefs.edit().putBoolean(KEY_BATTERY_ALERT, value).apply()
+
+    var lastActiveSource: String
+        get() = prefs.getString(KEY_LAST_SOURCE, "OFFLINE") ?: "OFFLINE"
+        set(value) = prefs.edit().putString(KEY_LAST_SOURCE, value).apply()
+
+    fun buildFreeProviderChain(): List<ProviderSlot> {
+        val slots = mutableListOf<ProviderSlot>()
+        if (localServerEnabled && localServerUrl.isNotBlank()) {
+            slots.add(
+                ProviderSlot(
+                    id = "local_llm",
+                    displayName = "LOCAL LLM",
+                    endpointUrl = normalizeChatUrl(localServerUrl),
+                    apiKey = "local",
+                    model = localServerModel.ifBlank { "local-model" },
+                    isLocal = true
+                )
+            )
+        }
+        if (geminiApiKey.isNotBlank()) {
+            slots.add(
+                ProviderSlot(
+                    id = "gemini",
+                    displayName = "GEMINI FREE",
+                    endpointUrl = GEMINI_OPENAI_URL,
+                    apiKey = geminiApiKey,
+                    model = geminiModel
+                )
+            )
+        }
+        if (groqApiKey.isNotBlank()) {
+            slots.add(
+                ProviderSlot(
+                    id = "groq",
+                    displayName = "GROQ FREE",
+                    endpointUrl = GROQ_OPENAI_URL,
+                    apiKey = groqApiKey,
+                    model = groqModel
+                )
+            )
+        }
+        if (openRouterApiKey.isNotBlank()) {
+            slots.add(
+                ProviderSlot(
+                    id = "openrouter",
+                    displayName = "OPENROUTER FREE",
+                    endpointUrl = OPENROUTER_OPENAI_URL,
+                    apiKey = openRouterApiKey,
+                    model = openRouterModel
+                )
+            )
+        }
+        if (customUrl.isNotBlank() && customModel.isNotBlank()) {
+            slots.add(
+                ProviderSlot(
+                    id = "custom",
+                    displayName = "CUSTOM API",
+                    endpointUrl = normalizeChatUrl(customUrl),
+                    apiKey = customApiKey,
+                    model = customModel
+                )
+            )
+        }
+        return slots
+    }
+
+    fun hasAnyOnlineKey(): Boolean =
+        geminiApiKey.isNotBlank() || groqApiKey.isNotBlank() ||
+            openRouterApiKey.isNotBlank() || (customUrl.isNotBlank() && customModel.isNotBlank())
+
+    companion object {
+        const val GEMINI_OPENAI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+        const val GROQ_OPENAI_URL = "https://api.groq.com/openai/v1/chat/completions"
+        const val OPENROUTER_OPENAI_URL = "https://openrouter.ai/api/v1/chat/completions"
+
+        const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+        const val DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
+        const val DEFAULT_OPENROUTER_MODEL = "openrouter/free"
+        const val DEFAULT_LOCAL_URL = "http://127.0.0.1:8080/v1/chat/completions"
+        const val DEFAULT_LOCAL_MODEL = "gemma-3-1b-it"
+
+        private const val KEY_BRAIN_MODE = "brain_mode"
+        private const val KEY_GEMINI_KEY = "gemini_api_key"
+        private const val KEY_GEMINI_MODEL = "gemini_model"
+        private const val KEY_GROQ_KEY = "groq_api_key"
+        private const val KEY_GROQ_MODEL = "groq_model"
+        private const val KEY_OPENROUTER_KEY = "openrouter_api_key"
+        private const val KEY_OPENROUTER_MODEL = "openrouter_model"
+        private const val KEY_LOCAL_URL = "local_server_url"
+        private const val KEY_LOCAL_MODEL = "local_server_model"
+        private const val KEY_LOCAL_ENABLED = "local_server_enabled"
+        private const val KEY_CUSTOM_URL = "custom_url"
+        private const val KEY_CUSTOM_KEY = "custom_api_key"
+        private const val KEY_CUSTOM_MODEL = "custom_model"
+        private const val KEY_SAFETY_GATE = "safety_gate_enabled"
+        private const val KEY_VOICE_REPLY = "voice_reply_enabled"
+        private const val KEY_BG_SERVICE = "background_service_enabled"
+        private const val KEY_BATTERY_ALERT = "battery_alert_enabled"
+        private const val KEY_LAST_SOURCE = "last_active_source"
+
+        fun normalizeChatUrl(raw: String): String {
+            val trimmed = raw.trim().trimEnd('/')
+            return when {
+                trimmed.endsWith("/chat/completions") -> trimmed
+                trimmed.endsWith("/v1") -> "$trimmed/chat/completions"
+                trimmed.endsWith("/openai") -> "$trimmed/chat/completions"
+                else -> "$trimmed/v1/chat/completions"
+            }
+        }
+    }
+}

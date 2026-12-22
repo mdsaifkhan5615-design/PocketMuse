@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PocketMuse</string>
+    <string name="accessibility_service_label">PocketMuse Phone Control</string>
+    <string name="accessibility_service_description">Lets your personal PocketMuse agent read the screen, tap buttons, type text, scroll, and perform navigation actions when you ask.</string>
+    <string name="notification_listener_label">PocketMuse Notification Reader</string>
+</resources>

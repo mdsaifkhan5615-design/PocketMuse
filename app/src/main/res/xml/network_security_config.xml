@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- HTTPS required by default -->
+    <base-config cleartextTrafficPermitted="false" />
+    <!-- Allow HTTP only for local on-device LLM servers (Termux llama.cpp / PocketPal / Ollama) -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>
