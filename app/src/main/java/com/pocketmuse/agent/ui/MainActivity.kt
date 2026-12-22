@@ -607,11 +607,51 @@ class MainActivity : AppCompatActivity() {
         binding.cbWakeEnabled.isChecked = p.wakeWordEnabled
         binding.cbJarvisSfx.isChecked = p.jarvisSfxEnabled
         binding.cbOfflineSpeech.isChecked = p.preferOfflineSpeech
+        binding.cbUseGeminiTts.isChecked = p.useGeminiTts
+        binding.btnPickGeminiVoice.text = "HD Voice: ${p.geminiTtsVoice}"
+        binding.btnPickOfflineVoice.text = if (p.offlineVoiceName.isBlank()) "Offline Voice: Auto" else "Offline Voice"
         binding.etWakePhrases.setText(p.wakePhrasesCsv)
         when (p.voiceLangTag) {
             "en-US" -> binding.rbLangUs.isChecked = true
             "ur-PK" -> binding.rbLangUr.isChecked = true
             else -> binding.rbLangAuto.isChecked = true
+        }
+        binding.btnPickGeminiVoice.setOnClickListener {
+            val voices = com.pocketmuse.agent.ai.GeminiTtsClient.VOICE_OPTIONS
+            val labels = voices.map { it.second }.toTypedArray()
+            androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle("Choose HD Neural Voice (Free)")
+                .setItems(labels) { _, idx ->
+                    val chosen = voices[idx].first
+                    p.geminiTtsVoice = chosen
+                    p.useGeminiTts = true
+                    binding.cbUseGeminiTts.isChecked = true
+                    binding.btnPickGeminiVoice.text = "HD Voice: $chosen"
+                    app.agentEngine.testJarvisVoice()
+                }
+                .show()
+        }
+        binding.btnPickOfflineVoice.setOnClickListener {
+            app.agentEngine.listInstalledOfflineVoices { voices ->
+                if (voices.isEmpty()) {
+                    Toast.makeText(this, "Koi extra offline voice installed nahi mili.", Toast.LENGTH_SHORT).show()
+                    return@listInstalledOfflineVoices
+                }
+                val labels = arrayOf("Auto (Best Match)") + voices.map { it.second }.toTypedArray()
+                androidx.appcompat.app.AlertDialog.Builder(this)
+                    .setTitle("Choose Offline Phone Voice")
+                    .setItems(labels) { _, idx ->
+                        if (idx == 0) {
+                            p.offlineVoiceName = ""
+                            binding.btnPickOfflineVoice.text = "Offline Voice: Auto"
+                        } else {
+                            p.offlineVoiceName = voices[idx - 1].first
+                            binding.btnPickOfflineVoice.text = "Offline Voice"
+                        }
+                        app.agentEngine.speakText("Yes Boss, ab yeh awaz set ho gayi hai.", force = true)
+                    }
+                    .show()
+            }
         }
         binding.btnTestVoice.setOnClickListener {
             saveSettingsFromUi()
@@ -709,6 +749,7 @@ class MainActivity : AppCompatActivity() {
         p.wakeWordEnabled = binding.cbWakeEnabled.isChecked
         p.jarvisSfxEnabled = binding.cbJarvisSfx.isChecked
         p.preferOfflineSpeech = binding.cbOfflineSpeech.isChecked
+        p.useGeminiTts = binding.cbUseGeminiTts.isChecked
         p.wakePhrasesCsv = binding.etWakePhrases.text.toString()
         p.voiceLangTag = when (binding.rgVoiceLang.checkedRadioButtonId) {
             R.id.rbLangUs -> "en-US"

@@ -89,16 +89,32 @@ class AppPrefs(context: Context) {
         set(value) = prefs.edit().putBoolean(KEY_JARVIS_SFX, value).apply()
 
     var voicePitch: Float
-        get() = prefs.getFloat(KEY_VOICE_PITCH, 0.90f)
-        set(value) = prefs.edit().putFloat(KEY_VOICE_PITCH, value.coerceIn(0.6f, 1.4f)).apply()
+        get() = prefs.getFloat(KEY_VOICE_PITCH, 1.00f)
+        set(value) = prefs.edit().putFloat(KEY_VOICE_PITCH, value.coerceIn(0.75f, 1.3f)).apply()
 
     var voiceRate: Float
-        get() = prefs.getFloat(KEY_VOICE_RATE, 1.04f)
-        set(value) = prefs.edit().putFloat(KEY_VOICE_RATE, value.coerceIn(0.6f, 1.6f)).apply()
+        get() = prefs.getFloat(KEY_VOICE_RATE, 1.06f)
+        set(value) = prefs.edit().putFloat(KEY_VOICE_RATE, value.coerceIn(0.75f, 1.5f)).apply()
 
     var voiceLangTag: String
         get() = prefs.getString(KEY_VOICE_LANG, "") ?: ""
         set(value) = prefs.edit().putString(KEY_VOICE_LANG, value.trim()).apply()
+
+    var offlineVoiceName: String
+        get() = prefs.getString(KEY_OFFLINE_VOICE_NAME, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_OFFLINE_VOICE_NAME, value.trim()).apply()
+
+    var useGeminiTts: Boolean
+        get() = prefs.getBoolean(KEY_USE_GEMINI_TTS, true)
+        set(value) = prefs.edit().putBoolean(KEY_USE_GEMINI_TTS, value).apply()
+
+    var geminiTtsModel: String
+        get() = prefs.getString(KEY_GEMINI_TTS_MODEL, DEFAULT_GEMINI_TTS_MODEL) ?: DEFAULT_GEMINI_TTS_MODEL
+        set(value) = prefs.edit().putString(KEY_GEMINI_TTS_MODEL, value.trim().ifEmpty { DEFAULT_GEMINI_TTS_MODEL }).apply()
+
+    var geminiTtsVoice: String
+        get() = prefs.getString(KEY_GEMINI_TTS_VOICE, "Charon") ?: "Charon"
+        set(value) = prefs.edit().putString(KEY_GEMINI_TTS_VOICE, value.trim().ifEmpty { "Charon" }).apply()
 
     var preferOfflineSpeech: Boolean
         get() = prefs.getBoolean(KEY_OFFLINE_SPEECH, false)
@@ -121,8 +137,9 @@ class AppPrefs(context: Context) {
         get() = prefs.getString(KEY_EMBEDDED_CUSTOM_PATH, "") ?: ""
         set(value) = prefs.edit().putString(KEY_EMBEDDED_CUSTOM_PATH, value.trim()).apply()
 
+    // Default CPU avoids slow first-run OpenCL shader compilation hangs; user can still enable GPU
     var embeddedUseGpu: Boolean
-        get() = prefs.getBoolean(KEY_EMBEDDED_USE_GPU, true)
+        get() = prefs.getBoolean(KEY_EMBEDDED_USE_GPU, false)
         set(value) = prefs.edit().putBoolean(KEY_EMBEDDED_USE_GPU, value).apply()
 
     var lastActiveSource: String
@@ -204,6 +221,7 @@ class AppPrefs(context: Context) {
         const val DEFAULT_OPENROUTER_MODEL = "openrouter/free"
         const val DEFAULT_LOCAL_URL = "http://127.0.0.1:8080/v1/chat/completions"
         const val DEFAULT_LOCAL_MODEL = "gemma-3-1b-it"
+        const val DEFAULT_GEMINI_TTS_MODEL = "gemini-3.8-flash-lite-tts"
         const val DEFAULT_WAKE_PHRASES = "hey jarvis, jarvis, ok jarvis, sun jarvis, utho jarvis, hey muse, muse, جاروس"
 
         private const val KEY_BRAIN_MODE = "brain_mode"
@@ -227,6 +245,10 @@ class AppPrefs(context: Context) {
         private const val KEY_VOICE_PITCH = "voice_pitch"
         private const val KEY_VOICE_RATE = "voice_rate"
         private const val KEY_VOICE_LANG = "voice_lang_tag"
+        private const val KEY_OFFLINE_VOICE_NAME = "offline_voice_name"
+        private const val KEY_USE_GEMINI_TTS = "use_gemini_tts"
+        private const val KEY_GEMINI_TTS_MODEL = "gemini_tts_model"
+        private const val KEY_GEMINI_TTS_VOICE = "gemini_tts_voice"
         private const val KEY_OFFLINE_SPEECH = "prefer_offline_speech"
         private const val KEY_BG_SERVICE = "background_service_enabled"
         private const val KEY_BATTERY_ALERT = "battery_alert_enabled"

@@ -161,8 +161,9 @@ class WakeWordEngine(
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 550L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 200L)
                 val lang = prefs.voiceLangTag
                 if (lang.isNotBlank()) {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
@@ -179,7 +180,7 @@ class WakeWordEngine(
         } catch (_: Throwable) {
             isListeningNow = false
             destroyRecognizer()
-            scheduleRestart(1200L)
+            scheduleRestart(700L)
         }
     }
 
@@ -238,11 +239,11 @@ class WakeWordEngine(
                 destroyRecognizer()
             }
 
-            consecutiveErrors = (consecutiveErrors + 1).coerceAtMost(8)
+            consecutiveErrors = (consecutiveErrors + 1).coerceAtMost(6)
             val delay = when (error) {
-                SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 260L
-                SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> 1800L
-                else -> (450L * consecutiveErrors).coerceAtMost(3500L)
+                SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 80L
+                SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> 1200L
+                else -> (250L * consecutiveErrors).coerceAtMost(2000L)
             }
             if (awaitingCommand && (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)) {
                 awaitingCommand = false
@@ -259,7 +260,7 @@ class WakeWordEngine(
             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
             val heard = matches.firstOrNull()?.trim().orEmpty()
             if (heard.isEmpty()) {
-                scheduleRestart(300L)
+                scheduleRestart(80L)
                 return
             }
 
@@ -269,7 +270,6 @@ class WakeWordEngine(
                 val clean = stripWakePhrase(heard).ifBlank { heard }
                 JarvisSoundFx.playAckChime(prefs.jarvisSfxEnabled)
                 onCommandCaptured(clean)
-                // If wake-word mode isn't permanently ON, stop after single command
                 if (!running) {
                     destroyRecognizer()
                     onVisualState(JarvisVisualState.STANDBY)
@@ -277,16 +277,13 @@ class WakeWordEngine(
                 return
             }
 
-            // Wake-word detection mode: inspect all recognition hypotheses
             val wakeMatch = matches.firstNotNullOfOrNull { extractAfterWakeWord(it) }
             if (wakeMatch != null) {
                 val (commandAfterWake) = wakeMatch
                 if (commandAfterWake.isNotBlank()) {
-                    // User said "Hey Jarvis torch on" in one shot!
                     JarvisSoundFx.playWakeChime(prefs.jarvisSfxEnabled)
                     onCommandCaptured(commandAfterWake)
                 } else {
-                    // User only said "Jarvis" / "Hey Jarvis" -> respond "Yes Boss" & listen for command!
                     JarvisSoundFx.playWakeChime(prefs.jarvisSfxEnabled)
                     pauseForSpeech()
                     onWakePromptNeeded()
@@ -294,14 +291,26 @@ class WakeWordEngine(
                 return
             }
 
-            scheduleRestart(250L)
+            scheduleRestart(80L)
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
             if (awaitingCommand || pausedForSpeech) return
             val partials = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-            val hit = partials.any { hasWakePhrase(it) }
-            if (hit) {
+            // Wake immediately on exact bare wake word without waiting for long silence!
+            val exactBareHit = partials.any { p ->
+                val clean = p.lowercase(Locale.ROOT).trim(' ', ',', '.', '!', '?')
+                wakePhrases().any { clean == it }
+            }
+            if (exactBareHit) {
+                isListeningNow = false
+                stopRecognizerQuietly()
+                JarvisSoundFx.playWakeChime(prefs.jarvisSfxEnabled)
+                pauseForSpeech()
+                onWakePromptNeeded()
+                return
+            }
+            if (partials.any { hasWakePhrase(it) }) {
                 onVisualState(JarvisVisualState.COMMAND_LISTEN)
             }
         }

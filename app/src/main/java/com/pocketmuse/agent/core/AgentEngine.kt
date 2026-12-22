@@ -5,6 +5,7 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.pocketmuse.agent.ai.EmbeddedLocalLlm
 import com.pocketmuse.agent.ai.FreeLlmRouter
+import com.pocketmuse.agent.ai.GeminiTtsClient
 import com.pocketmuse.agent.ai.LocalCommandEngine
 import com.pocketmuse.agent.data.AgentAction
 import com.pocketmuse.agent.data.AppPrefs
@@ -40,6 +41,7 @@ class AgentEngine(
     val controller = DeviceController(context, memoryStore, taskScheduler)
     val llmRouter = FreeLlmRouter(prefs)
     val embeddedLlm = EmbeddedLocalLlm(context, prefs)
+    val geminiTts = GeminiTtsClient(context, prefs)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val pendingApprovals = ConcurrentHashMap<String, PendingApproval>()
@@ -176,22 +178,23 @@ class AgentEngine(
         for (step in 1..maxSteps) {
             val sysPrompt = buildSystemPrompt()
             val userPrompt = buildStepPrompt(goal, scratchpad, step, maxSteps)
+            val fastSys = buildFastLocalPrompt()
+            val fastUser = if (scratchpad.isEmpty()) goal else "$goal\nLast: ${scratchpad.last().take(160)}"
 
             val llmResult = when {
-                forceEmbeddedOnly -> embeddedLlm.generate(sysPrompt, userPrompt)
+                forceEmbeddedOnly -> embeddedLlm.generate(fastSys, fastUser)
                 prefs.brainMode == BrainMode.LOCAL_LLM -> {
-                    val emb = if (embeddedLlm.isModelDownloaded()) embeddedLlm.generate(sysPrompt, userPrompt) else null
+                    val emb = if (embeddedLlm.isModelDownloaded()) embeddedLlm.generate(fastSys, fastUser) else null
                     if (emb != null && emb.isSuccess) emb else llmRouter.chat(sysPrompt, userPrompt)
                 }
                 prefs.brainMode == BrainMode.AUTO -> {
-                    // Prefer fast free online API if configured; fallback to built-in offline AI (and vice-versa if offline)
                     val onlineFirst = if (prefs.hasAnyOnlineKey() || prefs.localServerEnabled) {
                         llmRouter.chat(sysPrompt, userPrompt)
                     } else null
                     if (onlineFirst != null && onlineFirst.isSuccess) {
                         onlineFirst
                     } else if (embeddedLlm.isModelDownloaded()) {
-                        embeddedLlm.generate(sysPrompt, userPrompt)
+                        embeddedLlm.generate(fastSys, fastUser)
                     } else {
                         onlineFirst ?: Result.failure(IllegalStateException("No AI model configured"))
                     }
@@ -405,8 +408,49 @@ class AgentEngine(
     }
 
     fun testJarvisVoice() {
-        speakText("Good day Boss. J.A.R.V.I.S. voice systems are online and ready at your command.", force = true)
+        val sample = if (prefs.voiceLangTag == "ur-PK") {
+            "Assalam o alaikum Boss. Main ready hoon, hukam karein."
+        } else {
+            "Hey Boss, Jarvis systems are online. What can I do for you?"
+        }
+        speakText(sample, force = true)
     }
+
+    fun listInstalledOfflineVoices(onResult: (List<Pair<String, String>>) -> Unit) {
+        scope.launch(Dispatchers.Main) {
+            ensureTtsInitialized { engine ->
+                val list = runCatching {
+                    engine.voices
+                        ?.filter { it.locale.language in listOf("en", "ur", "hi", "ar") }
+                        ?.sortedWith(
+                            compareBy<android.speech.tts.Voice>(
+                                { it.isNetworkConnectionRequired },
+                                { -it.quality },
+                                { it.locale.language }
+                            )
+                        )
+                        ?.take(40)
+                        ?.map { v ->
+                            val net = if (v.isNetworkConnectionRequired) "Online" else "Offline"
+                            val label = "${v.locale.displayName} • ${v.name.take(22)} ($net)"
+                            v.name to label
+                        }
+                        .orEmpty()
+                }.getOrDefault(emptyList())
+                onResult(list)
+            }
+        }
+    }
+
+    fun stopSpeaking() {
+        geminiTts.stop()
+        runCatching { tts?.stop() }
+    }
+
+    private fun buildFastLocalPrompt(): String =
+        "You are Jarvis on an Android phone. Reply in 1 short sentence (Roman Urdu or English). " +
+            "For phone actions output JSON only: {\"action\":\"open_app|flashlight|volume|device_status|read_notifications|save_note|done\",\"params\":{...}}. " +
+            "For normal chat reply directly in plain short text."
 
     private fun speakIfEnabled(text: String) {
         if (!prefs.voiceReplyEnabled) return
@@ -424,76 +468,125 @@ class AgentEngine(
         if (spoken.isEmpty()) return
 
         pendingFollowUpListen = followUpListen
+        stopSpeaking()
         wakeEngine.pauseForSpeech()
         _visualState.value = JarvisVisualState.SPEAKING
 
-        scope.launch(Dispatchers.Main) {
-            val runSpeak = {
-                val engine = tts
-                if (engine != null) {
-                    applyJarvisVoiceTuning(engine)
-                    val uttId = "jarvis_${System.currentTimeMillis()}"
-                    engine.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, uttId)
-                } else {
-                    wakeEngine.resumeAfterSpeech(followUpListen)
-                }
-            }
-            if (tts == null) {
-                tts = TextToSpeech(context) { status ->
-                    if (status == TextToSpeech.SUCCESS) {
-                        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                            override fun onStart(utteranceId: String?) {
-                                _visualState.value = JarvisVisualState.SPEAKING
-                            }
-
-                            override fun onDone(utteranceId: String?) {
-                                val nextFollow = pendingFollowUpListen
-                                pendingFollowUpListen = false
-                                wakeEngine.resumeAfterSpeech(nextFollow)
-                            }
-
-                            @Deprecated("Deprecated in Java")
-                            override fun onError(utteranceId: String?) {
-                                val nextFollow = pendingFollowUpListen
-                                pendingFollowUpListen = false
-                                wakeEngine.resumeAfterSpeech(nextFollow)
-                            }
-                        })
-                        runSpeak()
-                    } else {
-                        wakeEngine.resumeAfterSpeech(followUpListen)
+        // 1. Studio-quality FREE neural voice (Gemini 3.8 Flash-Lite TTS) when key is set
+        if (geminiTts.canUseCloudTts()) {
+            scope.launch {
+                geminiTts.speak(
+                    text = spoken,
+                    onStart = { _visualState.value = JarvisVisualState.SPEAKING },
+                    onDone = {
+                        val nextFollow = pendingFollowUpListen
+                        pendingFollowUpListen = false
+                        wakeEngine.resumeAfterSpeech(nextFollow)
+                    },
+                    onError = {
+                        // Smooth instant fallback to offline Android TTS
+                        speakWithAndroidTts(spoken, followUpListen)
                     }
-                }
-            } else {
-                runSpeak()
+                )
             }
+            return
+        }
+
+        // 2. Clean offline Android TTS fallback
+        speakWithAndroidTts(spoken, followUpListen)
+    }
+
+    private fun speakWithAndroidTts(spoken: String, followUpListen: Boolean) {
+        scope.launch(Dispatchers.Main) {
+            ensureTtsInitialized { engine ->
+                applyJarvisVoiceTuning(engine, spoken)
+                val uttId = "jarvis_${System.currentTimeMillis()}"
+                engine.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, uttId)
+            } ?: wakeEngine.resumeAfterSpeech(followUpListen)
         }
     }
 
-    private fun applyJarvisVoiceTuning(engine: TextToSpeech) {
-        val tag = prefs.voiceLangTag
-        val desiredLocale = when {
-            tag.isNotBlank() -> Locale.forLanguageTag(tag)
-            else -> Locale.UK // Classic crisp British JARVIS fallback when auto
+    private fun ensureTtsInitialized(onReady: (TextToSpeech) -> Unit): Unit? {
+        val current = tts
+        if (current != null) {
+            onReady(current)
+            return Unit
         }
-        val langResult = engine.setLanguage(desiredLocale)
-        if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
-            engine.setLanguage(Locale.getDefault())
+        tts = TextToSpeech(context) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {
+                        _visualState.value = JarvisVisualState.SPEAKING
+                    }
+
+                    override fun onDone(utteranceId: String?) {
+                        val nextFollow = pendingFollowUpListen
+                        pendingFollowUpListen = false
+                        wakeEngine.resumeAfterSpeech(nextFollow)
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        val nextFollow = pendingFollowUpListen
+                        pendingFollowUpListen = false
+                        wakeEngine.resumeAfterSpeech(nextFollow)
+                    }
+                })
+                tts?.let { onReady(it) }
+            } else {
+                val nextFollow = pendingFollowUpListen
+                pendingFollowUpListen = false
+                wakeEngine.resumeAfterSpeech(nextFollow)
+            }
         }
+        return Unit
+    }
+
+    private fun applyJarvisVoiceTuning(engine: TextToSpeech, sampleText: String) {
+        // Keep natural pitch (1.0f default) — lowering to 0.90f caused muddy robotic distortion!
         engine.setPitch(prefs.voicePitch)
         engine.setSpeechRate(prefs.voiceRate)
 
-        // Pick a crisp male / high-quality network-free voice if installed
+        // 1. Honor explicit user-selected offline voice if still installed
+        val pickedName = prefs.offlineVoiceName
+        if (pickedName.isNotBlank()) {
+            val match = runCatching { engine.voices?.firstOrNull { it.name == pickedName } }.getOrNull()
+            if (match != null) {
+                engine.voice = match
+                return
+            }
+        }
+
+        // 2. Auto-detect Urdu/Roman Urdu vs English so English voice doesn't butcher Urdu!
+        val lower = sampleText.lowercase(Locale.ROOT)
+        val looksUrdu = sampleText.any { it in '\u0600'..'\u06FF' } ||
+            listOf("hai", "hoon", "kar", "khol", "nahi", "abhi", "mera", "aap", "ji ", "hukam", "raha", "gaya", "chahiye", "kitni", "baad")
+                .count { lower.contains(it) } >= 2
+
+        val preferredLocales = when {
+            prefs.voiceLangTag.isNotBlank() -> listOf(Locale.forLanguageTag(prefs.voiceLangTag))
+            looksUrdu -> listOf(Locale.forLanguageTag("ur-PK"), Locale.forLanguageTag("hi-IN"), Locale.forLanguageTag("en-IN"), Locale.US)
+            else -> listOf(Locale.US, Locale.UK, Locale.forLanguageTag("en-IN"))
+        }
+
+        var chosenLocale = Locale.getDefault()
+        for (loc in preferredLocales) {
+            val avail = engine.isLanguageAvailable(loc)
+            if (avail >= TextToSpeech.LANG_AVAILABLE) {
+                chosenLocale = loc
+                break
+            }
+        }
+        engine.setLanguage(chosenLocale)
+
+        // Pick the HIGHEST quality voice available for that language (prefer network/neural or high quality local!)
         runCatching {
             val best = engine.voices
-                ?.filter { it.locale.language == engine.voice?.locale?.language }
-                ?.sortedByDescending { v ->
-                    var score = 0
-                    val name = v.name.lowercase(Locale.ROOT)
-                    if (!v.isNetworkConnectionRequired) score += 2
-                    if (name.contains("male") || name.contains("en-gb-x-rjs") || name.contains("gbd") || name.contains("gbb")) score += 3
-                    score
-                }
+                ?.filter { it.locale.language == chosenLocale.language }
+                ?.sortedWith(
+                    compareByDescending<android.speech.tts.Voice> { it.quality }
+                        .thenBy { if (it.name.contains("local", ignoreCase = true) || !it.isNetworkConnectionRequired) 0 else 1 }
+                )
                 ?.firstOrNull()
             if (best != null) engine.voice = best
         }

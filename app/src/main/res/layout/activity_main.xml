@@ -871,7 +871,7 @@
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="Auto (UK)"
+                            android:text="Auto (Smart)"
                             android:textColor="@color/text_primary"
                             android:textSize="12sp" />
 
@@ -894,13 +894,55 @@
                             android:textSize="12sp" />
                     </RadioGroup>
 
+                    <CheckBox
+                        android:id="@+id/cbUseGeminiTts"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="HD Neural Voice (Free Gemini 3.8 TTS — natural Urdu &amp; English)"
+                        android:textColor="@color/accent_emerald"
+                        android:textSize="12.5sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnPickGeminiVoice"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="40dp"
+                            android:layout_weight="1"
+                            android:text="HD Voice: Charon"
+                            android:textAllCaps="false"
+                            android:textColor="@color/accent_emerald"
+                            android:textSize="11.5sp" />
+
+                        <Space
+                            android:layout_width="8dp"
+                            android:layout_height="1dp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnPickOfflineVoice"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="40dp"
+                            android:layout_weight="1"
+                            android:text="Offline Voice"
+                            android:textAllCaps="false"
+                            android:textColor="@color/accent_cyan"
+                            android:textSize="11.5sp" />
+                    </LinearLayout>
+
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnTestVoice"
                         android:layout_width="match_parent"
                         android:layout_height="40dp"
                         android:layout_marginTop="6dp"
                         android:backgroundTint="@color/accent_cyan"
-                        android:text="Test J.A.R.V.I.S. Voice"
+                        android:text="Test Voice Now"
                         android:textAllCaps="false"
                         android:textColor="@color/text_dark"
                         android:textSize="12.5sp"
@@ -910,7 +952,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:paddingTop="6dp"
-                        android:text="Tip: Offline awaz ke liye phone Settings -> Google -> Voice -> Offline speech recognition mein English/Urdu download karein."
+                        android:text="Sabse realistic human voice ke liye neeche apni FREE Google Gemini API key paste karein — usi key se Gemini 3.8 Flash-Lite HD voice chalegi (cached for instant offline replay)!"
                         android:textColor="@color/text_secondary"
                         android:textSize="11sp" />
                 </LinearLayout>
