@@ -41,16 +41,29 @@
         </LinearLayout>
 
         <TextView
+            android:id="@+id/tvLockPill"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="5dp"
+            android:background="@drawable/bg_pill_cyan"
+            android:paddingHorizontal="7dp"
+            android:paddingVertical="4dp"
+            android:text="LOCK"
+            android:textColor="@color/text_secondary"
+            android:textSize="9.5sp"
+            android:textStyle="bold" />
+
+        <TextView
             android:id="@+id/tvWakePill"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
+            android:layout_marginEnd="5dp"
             android:background="@drawable/bg_pill_cyan"
-            android:paddingHorizontal="9dp"
+            android:paddingHorizontal="8dp"
             android:paddingVertical="4dp"
             android:text="WAKE"
             android:textColor="@color/accent_emerald"
-            android:textSize="10.5sp"
+            android:textSize="10sp"
             android:textStyle="bold" />
 
         <TextView
@@ -1078,6 +1091,14 @@
                         android:textSize="12sp" />
 
                     <CheckBox
+                        android:id="@+id/cbDirectReply"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Direct Reply in App (app open ho to bina &quot;Jarvis&quot; bolay reply)"
+                        android:textColor="@color/accent_emerald"
+                        android:textSize="12.5sp" />
+
+                    <CheckBox
                         android:id="@+id/cbJarvisSfx"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -1201,6 +1222,124 @@
                         android:text="Sabse realistic human voice ke liye neeche apni FREE Google Gemini API key paste karein — usi key se Gemini 3.8 Flash-Lite HD voice chalegi (cached for instant offline replay)!"
                         android:textColor="@color/text_secondary"
                         android:textSize="11sp" />
+                </LinearLayout>
+
+                <!-- Voice Match Speaker Lock (100% Offline, Pure Kotlin) -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="14dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Voice Match Lock (Sirf Aapki Awaz)"
+                        android:textColor="@color/accent_cyan"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvVoiceMatchStatus"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingTop="4dp"
+                        android:text="Status: Not trained yet — pehle 3x apni awaz record karein."
+                        android:textColor="@color/text_secondary"
+                        android:textSize="12sp" />
+
+                    <CheckBox
+                        android:id="@+id/cbVoiceMatch"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="Enable Voice Match Lock (block other voices)"
+                        android:textColor="@color/accent_emerald"
+                        android:textSize="12.5sp" />
+
+                    <RadioGroup
+                        android:id="@+id/rgVoiceMatchLevel"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal">
+
+                        <RadioButton
+                            android:id="@+id/rbVoiceBalanced"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="Balanced (80%)"
+                            android:textColor="@color/text_primary"
+                            android:textSize="12sp" />
+
+                        <RadioButton
+                            android:id="@+id/rbVoiceStrict"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="Strict (87%)"
+                            android:textColor="@color/text_primary"
+                            android:textSize="12sp" />
+                    </RadioGroup>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnTrainVoice"
+                            android:layout_width="0dp"
+                            android:layout_height="40dp"
+                            android:layout_weight="1.3"
+                            android:backgroundTint="@color/accent_emerald"
+                            android:text="Train Voice (3x)"
+                            android:textAllCaps="false"
+                            android:textColor="@color/text_dark"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+
+                        <Space
+                            android:layout_width="6dp"
+                            android:layout_height="1dp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnTestVoiceMatch"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="40dp"
+                            android:layout_weight="1"
+                            android:text="Test"
+                            android:textAllCaps="false"
+                            android:textColor="@color/accent_cyan"
+                            android:textSize="11.5sp" />
+
+                        <Space
+                            android:layout_width="6dp"
+                            android:layout_height="1dp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnResetVoiceMatch"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="40dp"
+                            android:layout_weight="0.9"
+                            android:text="Reset"
+                            android:textAllCaps="false"
+                            android:textColor="@color/accent_rose"
+                            android:textSize="11.5sp" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:paddingTop="6dp"
+                        android:text="Pure-Kotlin offline voiceprint (no crash risk). Zyada tar dusron ki awaz/TV ko rokta hai, magar bank-grade security nahi hai — Safety Gate ON rakhein. Gemini Live mein automatic real-time check hota hai; Speech-Mic mode mein command se pehle 2s voice check hota hai."
+                        android:textColor="@color/text_secondary"
+                        android:textSize="10.8sp" />
                 </LinearLayout>
 
                 <!-- Gemini Free -->

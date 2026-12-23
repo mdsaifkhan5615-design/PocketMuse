@@ -156,6 +156,19 @@ class AppPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_SELF_IMPROVE, true)
         set(value) = prefs.edit().putBoolean(KEY_SELF_IMPROVE, value).apply()
 
+    // Voice Match speaker lock + direct reply while app is open
+    var voiceMatchEnabled: Boolean
+        get() = prefs.getBoolean(KEY_VOICE_MATCH_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_VOICE_MATCH_ENABLED, value).apply()
+
+    var voiceMatchThreshold: Float
+        get() = prefs.getFloat(KEY_VOICE_MATCH_THRESHOLD, 0.80f)
+        set(value) = prefs.edit().putFloat(KEY_VOICE_MATCH_THRESHOLD, value.coerceIn(0.65f, 0.95f)).apply()
+
+    var directReplyInApp: Boolean
+        get() = prefs.getBoolean(KEY_DIRECT_REPLY_IN_APP, true)
+        set(value) = prefs.edit().putBoolean(KEY_DIRECT_REPLY_IN_APP, value).apply()
+
     var userCity: String
         get() = prefs.getString(KEY_USER_CITY, "Dubai") ?: "Dubai"
         set(value) = prefs.edit().putString(KEY_USER_CITY, value.trim().ifEmpty { "Dubai" }).apply()
@@ -322,6 +335,9 @@ class AppPrefs(context: Context) {
         private const val KEY_SPEAKER_CALLS = "speakerphone_calls"
         private const val KEY_OVERLAY_ORB = "overlay_orb_enabled"
         private const val KEY_SELF_IMPROVE = "self_improve_enabled"
+        private const val KEY_VOICE_MATCH_ENABLED = "voice_match_enabled"
+        private const val KEY_VOICE_MATCH_THRESHOLD = "voice_match_threshold"
+        private const val KEY_DIRECT_REPLY_IN_APP = "direct_reply_in_app"
         private const val KEY_USER_CITY = "user_city"
         private const val KEY_NEWS_REGION = "news_region"
         private const val KEY_OFFLINE_SPEECH = "prefer_offline_speech"

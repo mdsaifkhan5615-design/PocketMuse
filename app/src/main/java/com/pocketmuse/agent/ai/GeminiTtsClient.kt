@@ -30,8 +30,8 @@ class GeminiTtsClient(
     private val cacheDir = File(context.cacheDir, "gemini_tts_cache").apply { mkdirs() }
     private val jsonType = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(7, TimeUnit.SECONDS)
         .build()
 
     @Volatile
@@ -44,7 +44,7 @@ class GeminiTtsClient(
         text: String,
         onStart: () -> Unit,
         onDone: () -> Unit,
-        onError: () -> Unit
+        onError: (String) -> Unit
     ) {
         val clean = text.trim()
         if (clean.isEmpty()) {
@@ -59,7 +59,7 @@ class GeminiTtsClient(
         } else {
             val fetched = fetchWav(clean, voice, cacheFile)
             if (fetched.isFailure) {
-                onError()
+                onError(fetched.exceptionOrNull()?.message ?: "TTS fetch failed")
                 return
             }
             cacheFile
@@ -71,7 +71,7 @@ class GeminiTtsClient(
                 val mp = MediaPlayer().apply {
                     setAudioAttributes(
                         AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                             .build()
                     )
@@ -84,17 +84,17 @@ class GeminiTtsClient(
                         releaseQuietly()
                         onDone()
                     }
-                    setOnErrorListener { _, _, _ ->
+                    setOnErrorListener { _, what, extra ->
                         releaseQuietly()
-                        onError()
+                        onError("MediaPlayer error $what/$extra")
                         true
                     }
                     prepareAsync()
                 }
                 mediaPlayer = mp
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
                 releaseQuietly()
-                onError()
+                onError(t.message ?: "TTS playback failed")
             }
         }
     }

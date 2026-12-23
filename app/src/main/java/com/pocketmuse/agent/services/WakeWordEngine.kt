@@ -58,6 +58,15 @@ class WakeWordEngine(
     @Volatile
     private var usingSherpa = false
 
+    @Volatile
+    var isAppForeground: Boolean = true
+
+    @Volatile
+    private var followUpUntilMs: Long = 0L
+
+    @Volatile
+    private var pausedForVoiceCheck = false
+
     private var consecutiveErrors = 0
 
     private val _audioLevel = MutableStateFlow(0f)
@@ -87,7 +96,7 @@ class WakeWordEngine(
     init {
         scope.launch {
             sherpaEngine.audioLevel.collect { lvl ->
-                if (usingSherpa && !pausedForSpeech && !pausedForLive && !awaitingCommand) {
+                if (usingSherpa && !pausedForSpeech && !pausedForLive && !awaitingCommand && !pausedForVoiceCheck) {
                     _audioLevel.value = lvl
                 }
             }
@@ -95,7 +104,7 @@ class WakeWordEngine(
     }
 
     private val restartRunnable = Runnable {
-        if (running && !pausedForSpeech && !pausedForLive) {
+        if (running && !pausedForSpeech && !pausedForLive && !pausedForVoiceCheck) {
             if (usingSherpa) {
                 if (awaitingCommand) beginCommandSpeechRecognizer()
                 else resumeSherpaMic()
@@ -109,7 +118,7 @@ class WakeWordEngine(
         if (awaitingCommand) {
             awaitingCommand = false
             stopRecognizerQuietly()
-            if (running && !pausedForLive && usingSherpa) {
+            if (running && !pausedForLive && !pausedForVoiceCheck && usingSherpa) {
                 resumeSherpaMic()
             }
             _statusHint.value = ""
@@ -120,6 +129,35 @@ class WakeWordEngine(
     fun isRunning(): Boolean = running
 
     fun isUsingSherpa(): Boolean = usingSherpa
+
+    fun pauseForVoiceCheck() {
+        pausedForVoiceCheck = true
+        mainHandler.removeCallbacks(restartRunnable)
+        sherpaEngine.setPausedForExternalMic(true)
+        mainHandler.post {
+            _audioLevel.value = 0f
+            stopRecognizerQuietly()
+        }
+    }
+
+    fun resumeAfterVoiceCheck() {
+        pausedForVoiceCheck = false
+        if (pausedForLive || pausedForSpeech) return
+        if (running) {
+            if (usingSherpa) {
+                resumeSherpaMic()
+                mainHandler.post { onVisualState(JarvisVisualState.WAKE_ARMED) }
+            } else {
+                scheduleRestart(220L)
+            }
+        } else {
+            mainHandler.post { onVisualState(JarvisVisualState.STANDBY) }
+        }
+    }
+
+    fun extendFollowUpWindow(durationMs: Long = FOLLOW_UP_WINDOW_MS) {
+        followUpUntilMs = System.currentTimeMillis() + durationMs
+    }
 
     fun start(): Boolean {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
@@ -231,6 +269,9 @@ class WakeWordEngine(
         sherpaEngine.setSpeechPlaying(false)
         pausedForSpeech = false
 
+        // Keep a short natural follow-up window so user doesn't have to repeat "Jarvis"
+        extendFollowUpWindow(FOLLOW_UP_WINDOW_MS)
+
         if (listenForFollowUp) {
             awaitingCommand = true
             sherpaEngine.setPausedForExternalMic(true)
@@ -262,6 +303,7 @@ class WakeWordEngine(
         running = false
         pausedForSpeech = false
         pausedForLive = false
+        pausedForVoiceCheck = false
         awaitingCommand = false
         usingSherpa = false
         mainHandler.removeCallbacks(restartRunnable)
@@ -280,13 +322,13 @@ class WakeWordEngine(
         stopRecognizerQuietly()
         sherpaEngine.setSpeechPlaying(false)
         sherpaEngine.setPausedForExternalMic(false)
-        if (!sherpaEngine.isRunning() && running && !pausedForLive) {
+        if (!sherpaEngine.isRunning() && running && !pausedForLive && !pausedForVoiceCheck) {
             sherpaEngine.start()
         }
     }
 
     private fun beginCommandSpeechRecognizer() {
-        if (pausedForLive || (!running && !awaitingCommand)) return
+        if (pausedForLive || pausedForVoiceCheck || (!running && !awaitingCommand)) return
         if (pausedForSpeech && !awaitingCommand) return
         if (isListeningNow) return
 
@@ -336,7 +378,7 @@ class WakeWordEngine(
 
     private fun scheduleRestart(delayMs: Long) {
         mainHandler.removeCallbacks(restartRunnable)
-        if ((running || awaitingCommand) && !pausedForLive) {
+        if ((running || awaitingCommand) && !pausedForLive && !pausedForVoiceCheck) {
             mainHandler.postDelayed(restartRunnable, delayMs)
         }
     }
@@ -473,6 +515,15 @@ class WakeWordEngine(
                 return
             }
 
+            // Direct reply when user is talking in the open app OR within 12s follow-up window after Jarvis spoke!
+            val inFollowUp = System.currentTimeMillis() < followUpUntilMs
+            if (((prefs.directReplyInApp && isAppForeground) || inFollowUp) && heard.length >= 2) {
+                _statusHint.value = "Heard: \"$heard\""
+                JarvisSoundFx.playAckChime(prefs.jarvisSfxEnabled)
+                onCommandCaptured(heard)
+                return
+            }
+
             // Show what was heard so user can confirm the mic actually picked up their voice!
             _statusHint.value = "Heard: \"${heard.take(30)}\" (say \"Jarvis\")"
             scheduleRestart(180L)
@@ -485,7 +536,7 @@ class WakeWordEngine(
                 _statusHint.value = "Hearing: \"${first.take(32)}\""
                 return
             }
-            if (awaitingCommand || pausedForSpeech || pausedForLive || usingSherpa) return
+            if (awaitingCommand || pausedForSpeech || pausedForLive || pausedForVoiceCheck || usingSherpa) return
             val exactBareHit = partials.any { p ->
                 val clean = p.lowercase(Locale.ROOT).trim(' ', ',', '.', '!', '?')
                 wakePhrases().any { clean == it }
@@ -530,6 +581,7 @@ class WakeWordEngine(
 
     companion object {
         const val COMMAND_TIMEOUT_MS = 10_000L
+        const val FOLLOW_UP_WINDOW_MS = 12_000L
         val DEFAULT_WAKE_PHRASES = listOf(
             "hey jarvis",
             "okay jarvis",

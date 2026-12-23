@@ -46,6 +46,16 @@ object JarvisSoundFx {
         )
     }
 
+    fun playRejectChime(enabled: Boolean = true) {
+        if (!enabled) return
+        playToneSequence(
+            listOf(
+                ToneSpec(320.0, 110, 0.28),
+                ToneSpec(210.0, 180, 0.30)
+            )
+        )
+    }
+
     private data class ToneSpec(val freqHz: Double, val durationMs: Int, val volume: Double)
 
     private fun playToneSequence(tones: List<ToneSpec>) {
@@ -68,7 +78,7 @@ object JarvisSoundFx {
                 val track = AudioTrack.Builder()
                     .setAudioAttributes(
                         AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
                             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                             .build()
                     )

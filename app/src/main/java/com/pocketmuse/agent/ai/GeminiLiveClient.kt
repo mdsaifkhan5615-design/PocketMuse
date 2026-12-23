@@ -11,11 +11,15 @@ import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.util.Base64
 import androidx.core.content.ContextCompat
+import com.pocketmuse.agent.core.JarvisSoundFx
+import com.pocketmuse.agent.core.VoiceMatchEngine
 import com.pocketmuse.agent.data.AppPrefs
 import com.pocketmuse.agent.ui.JarvisVisualState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -33,17 +37,19 @@ import kotlin.math.sqrt
  * Real-time, bidirectional audio-to-audio J.A.R.V.I.S. voice engine using
  * Google Gemini Live API (BidiGenerateContent WebSocket, default `gemini-live-1`).
  *
- * v2.0.2 Fixes:
- * - Defaulted to `gemini-live-1` (fixes `gemini-3.8-live` no-reply bug)
- * - Reports exact WebSocket error/close codes instead of failing silently
- * - Triggers fallback to SpeechRecognizer if setup fails before speaking
- * - Uses MIC fallback if VOICE_COMMUNICATION records silence on Honor ROMs
- * - Handles both `turnComplete` and `generationComplete`
+ * v2.1.0 Fixes:
+ * - AudioTrack switched from USAGE_ASSISTANT to USAGE_MEDIA (fixes silent speaker on Honor MagicOS 10)
+ * - Explicitly parses server `error` and `goAway` JSON messages (never silently drops errors)
+ * - 7s `setupComplete` timeout with automatic Speech Mic fallback
+ * - Only sends initial text prompt AFTER `setupComplete` (per BidiGenerateContent spec)
+ * - Rolling 2.5s PCM16 ring buffer for real-time Voice Match speaker verification on tool calls
  */
 class GeminiLiveClient(
     private val context: Context,
     private val prefs: AppPrefs,
+    private val voiceMatch: VoiceMatchEngine,
     private val onToolCall: suspend (name: String, args: JSONObject) -> String,
+    private val onVoiceBlocked: (reason: String) -> Unit,
     private val onTranscript: (isUser: Boolean, text: String) -> Unit,
     private val onStatusHint: (String) -> Unit,
     private val onLiveErrorFallback: (String) -> Unit,
@@ -73,6 +79,12 @@ class GeminiLiveClient(
     private var userRequestedStop = false
 
     @Volatile
+    private var pendingInitialPrompt: String? = null
+
+    @Volatile
+    private var setupTimeoutJob: Job? = null
+
+    @Volatile
     private var micRecord: AudioRecord? = null
 
     @Volatile
@@ -80,6 +92,15 @@ class GeminiLiveClient(
 
     @Volatile
     private var audioTrack: AudioTrack? = null
+
+    @Volatile
+    private var lastRxHintMs = 0L
+
+    // Rolling 2.5-second 16kHz PCM16 ring buffer for Voice Match speaker verification
+    private val pcmLock = Any()
+    private val pcmRing = ShortArray(INPUT_SAMPLE_RATE * 5 / 2)
+    private var pcmRingPos = 0
+    private var pcmRingFilled = 0
 
     private val _audioLevel = MutableStateFlow(0f)
     val audioLevel = _audioLevel.asStateFlow()
@@ -106,6 +127,9 @@ class GeminiLiveClient(
         setupReady = false
         gotAnyServerOutput = false
         userRequestedStop = false
+        pendingInitialPrompt = initialTextPrompt
+        lastRxHintMs = 0L
+        clearPcmRing()
         transcriptBufferUser.clear()
         transcriptBufferAgent.clear()
         val modelId = prefs.geminiLiveModel.ifBlank { AppPrefs.DEFAULT_GEMINI_LIVE_MODEL }
@@ -118,16 +142,19 @@ class GeminiLiveClient(
 
         initAudioTrack()
 
+        setupTimeoutJob = scope.launch {
+            delay(7500L)
+            if (active && !setupReady && !userRequestedStop) {
+                val msg = "Live setup timeout ($modelId) — switching to Speech Mic"
+                onStatusHint(msg)
+                finishInternal(fallbackReason = msg)
+            }
+        }
+
         webSocket = wsClient.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 onStatusHint("Live WS open — setting up...")
                 sendSetup(webSocket, modelId)
-                if (!initialTextPrompt.isNullOrBlank()) {
-                    scope.launch {
-                        kotlinx.coroutines.delay(400)
-                        sendTextTurn(initialTextPrompt)
-                    }
-                }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -136,7 +163,7 @@ class GeminiLiveClient(
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 webSocket.close(1000, null)
-                if (!userRequestedStop && !setupReady) {
+                if (!userRequestedStop && (!setupReady || !gotAnyServerOutput)) {
                     val msg = "Live rejected ($code): ${reason.ifBlank { "check model/key" }}"
                     onStatusHint(msg)
                     finishInternal(fallbackReason = msg)
@@ -255,10 +282,34 @@ class GeminiLiveClient(
 
             if (root.has("setupComplete")) {
                 setupReady = true
+                setupTimeoutJob?.cancel()
+                setupTimeoutJob = null
                 onVisualState(JarvisVisualState.COMMAND_LISTEN)
                 onStatusHint("LIVE READY — bolen Boss!")
+                val initPrompt = pendingInitialPrompt
+                pendingInitialPrompt = null
+                if (!initPrompt.isNullOrBlank()) {
+                    sendTextTurn(initPrompt)
+                }
                 startMicStreaming(ws)
                 return
+            }
+
+            // Explicitly surface server JSON errors instead of silently ignoring them!
+            val serverErr = root.optJSONObject("error")
+            if (serverErr != null) {
+                val code = serverErr.optInt("code", -1)
+                val msgText = serverErr.optString("message").ifBlank { serverErr.toString().take(120) }
+                val msg = "Live API error ($code): ${msgText.take(90)}"
+                onStatusHint(msg)
+                finishInternal(fallbackReason = msg)
+                return
+            }
+
+            val goAway = root.optJSONObject("goAway")
+            if (goAway != null) {
+                val tl = goAway.optString("timeLeft")
+                onStatusHint("Live session ending soon ($tl)")
             }
 
             val toolCall = root.optJSONObject("toolCall")
@@ -278,6 +329,18 @@ class GeminiLiveClient(
                             val resultText = if (name == "end_live_session") {
                                 shouldEnd = true
                                 "Ending live session, goodbye Boss."
+                            } else if (prefs.voiceMatchEnabled && voiceMatch.isEnrolled()) {
+                                val pcmSnap = snapshotRecentPcm()
+                                val vr = voiceMatch.verify(pcmSnap, prefs.voiceMatchThreshold)
+                                if (vr.hasVoice && !vr.matched) {
+                                    JarvisSoundFx.playRejectChime(prefs.jarvisSfxEnabled)
+                                    val blockMsg = "Voice mismatch (${vr.similarityPct}%) — \"$name\" blocked!"
+                                    onStatusHint(blockMsg)
+                                    onVoiceBlocked(blockMsg)
+                                    "BLOCKED: Speaker voice did not match the phone owner (${vr.similarityPct}%). Politely refuse to run $name."
+                                } else {
+                                    onToolCall(name, args)
+                                }
                             } else {
                                 onToolCall(name, args)
                             }
@@ -295,7 +358,7 @@ class GeminiLiveClient(
                             ).toString()
                         )
                         if (shouldEnd) {
-                            kotlinx.coroutines.delay(900)
+                            delay(900)
                             stopSession()
                         }
                     }
@@ -317,6 +380,11 @@ class GeminiLiveClient(
             sc.optJSONObject("outputTranscription")?.optString("text")?.takeIf { it.isNotEmpty() }?.let {
                 gotAnyServerOutput = true
                 transcriptBufferAgent.append(it)
+                val now = System.currentTimeMillis()
+                if (now - lastRxHintMs > 500L) {
+                    lastRxHintMs = now
+                    onStatusHint("Jarvis: ${transcriptBufferAgent.toString().takeLast(40)}")
+                }
             }
 
             val parts = sc.optJSONObject("modelTurn")?.optJSONArray("parts")
@@ -328,6 +396,11 @@ class GeminiLiveClient(
                     if (mime.contains("pcm", ignoreCase = true) && b64.isNotEmpty()) {
                         gotAnyServerOutput = true
                         onVisualState(JarvisVisualState.SPEAKING)
+                        val now = System.currentTimeMillis()
+                        if (now - lastRxHintMs > 900L && transcriptBufferAgent.isEmpty()) {
+                            lastRxHintMs = now
+                            onStatusHint("Speaking (Live) — media volume check karein")
+                        }
                         val pcm = Base64.decode(b64, Base64.DEFAULT)
                         writePcmOut(pcm)
                     }
@@ -405,6 +478,8 @@ class GeminiLiveClient(
         micRecord = activeRec
         micThread = Thread({
             val pcmBuf = ByteArray(3200) // 100ms chunks at 16kHz 16-bit mono
+            var quietChunks = 0
+            var warnedQuiet = false
             try {
                 activeRec.startRecording()
                 while (active && setupReady) {
@@ -412,13 +487,28 @@ class GeminiLiveClient(
                     if (n > 0) {
                         var sumSq = 0.0
                         val samples = n / 2
+                        val shortBuf = ShortArray(samples)
                         for (i in 0 until samples) {
                             val lo = pcmBuf[i * 2].toInt() and 0xFF
                             val hi = pcmBuf[i * 2 + 1].toInt()
-                            val s = ((hi shl 8) or lo).toShort() / 32768.0
+                            val sampleShort = ((hi shl 8) or lo).toShort()
+                            shortBuf[i] = sampleShort
+                            val s = sampleShort / 32768.0
                             sumSq += s * s
                         }
-                        _audioLevel.value = (sqrt(sumSq / samples.coerceAtLeast(1)) * 5.0).toFloat().coerceIn(0f, 1f)
+                        pushPcmRing(shortBuf)
+                        val level = (sqrt(sumSq / samples.coerceAtLeast(1)) * 5.0).toFloat().coerceIn(0f, 1f)
+                        _audioLevel.value = level
+
+                        if (level < 0.015f) {
+                            quietChunks++
+                            if (!warnedQuiet && quietChunks > 40 && !gotAnyServerOutput) {
+                                warnedQuiet = true
+                                onStatusHint("Mic quiet — thoda tez bolein ya mic check karein")
+                            }
+                        } else {
+                            quietChunks = 0
+                        }
 
                         val chunk = if (n == pcmBuf.size) pcmBuf else pcmBuf.copyOf(n)
                         val b64 = Base64.encodeToString(chunk, Base64.NO_WRAP)
@@ -448,6 +538,34 @@ class GeminiLiveClient(
         }
     }
 
+    private fun clearPcmRing() {
+        synchronized(pcmLock) {
+            pcmRingPos = 0
+            pcmRingFilled = 0
+        }
+    }
+
+    private fun pushPcmRing(samples: ShortArray) {
+        synchronized(pcmLock) {
+            for (s in samples) {
+                pcmRing[pcmRingPos] = s
+                pcmRingPos = (pcmRingPos + 1) % pcmRing.size
+                if (pcmRingFilled < pcmRing.size) pcmRingFilled++
+            }
+        }
+    }
+
+    private fun snapshotRecentPcm(): ShortArray {
+        synchronized(pcmLock) {
+            val out = ShortArray(pcmRingFilled)
+            val start = if (pcmRingFilled < pcmRing.size) 0 else pcmRingPos
+            for (i in 0 until pcmRingFilled) {
+                out[i] = pcmRing[(start + i) % pcmRing.size]
+            }
+            return out
+        }
+    }
+
     private fun initAudioTrack() {
         runCatching {
             val minOut = AudioTrack.getMinBufferSize(
@@ -455,10 +573,11 @@ class GeminiLiveClient(
                 AudioFormat.CHANNEL_OUT_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
             )
+            // USAGE_MEDIA guarantees speaker playback controlled by normal Media volume on Honor MagicOS 10!
             val track = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )
@@ -472,13 +591,25 @@ class GeminiLiveClient(
                 .setBufferSizeInBytes(minOut.coerceAtLeast(OUTPUT_SAMPLE_RATE))
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
-            track.play()
-            audioTrack = track
+            if (track.state == AudioTrack.STATE_INITIALIZED) {
+                runCatching { track.setVolume(AudioTrack.getMaxVolume()) }
+                track.play()
+                audioTrack = track
+            } else {
+                onStatusHint("Audio output init failed!")
+                track.release()
+            }
+        }.onFailure {
+            onStatusHint("AudioTrack error: ${it.message}")
         }
     }
 
     private fun writePcmOut(pcm: ByteArray) {
-        runCatching { audioTrack?.write(pcm, 0, pcm.size) }
+        val track = audioTrack ?: return
+        runCatching {
+            val written = track.write(pcm, 0, pcm.size)
+            if (written < 0) onStatusHint("Audio playback error ($written)")
+        }
     }
 
     private fun flushAudioPlayback() {
@@ -491,6 +622,8 @@ class GeminiLiveClient(
 
     fun stopSession() {
         userRequestedStop = true
+        setupTimeoutJob?.cancel()
+        setupTimeoutJob = null
         val ws = webSocket
         webSocket = null
         runCatching { ws?.close(1000, "user_stop") }
@@ -498,6 +631,9 @@ class GeminiLiveClient(
     }
 
     private fun finishInternal(fallbackReason: String? = null) {
+        setupTimeoutJob?.cancel()
+        setupTimeoutJob = null
+        pendingInitialPrompt = null
         val wasActive = active || audioTrack != null || micRecord != null
         active = false
         setupReady = false

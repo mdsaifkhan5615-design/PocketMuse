@@ -198,15 +198,23 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        app.agentEngine.wakeEngine.isAppForeground = true
         refreshSetupStatus()
         updateHeaderPill()
+        refreshVoiceMatchUi()
         app.agentEngine.embeddedLlm.refreshStateFromDisk()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        app.agentEngine.wakeEngine.isAppForeground = false
     }
 
     private fun setupHeaderAndTabs() {
         binding.btnClearChat.setOnClickListener {
             app.agentEngine.clearHistory()
         }
+        binding.tvLockPill.setOnClickListener { selectTab(3) }
         binding.tvModePill.setOnClickListener { selectTab(3) }
         binding.tvWakePill.setOnClickListener {
             val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
@@ -271,10 +279,18 @@ class MainActivity : AppCompatActivity() {
 
         if (index == 1) refreshTasksAndNotes()
         if (index == 2) refreshSetupStatus()
-        if (index == 3) app.agentEngine.embeddedLlm.refreshStateFromDisk()
+        if (index == 3) {
+            app.agentEngine.embeddedLlm.refreshStateFromDisk()
+            refreshVoiceMatchUi()
+        }
     }
 
     private fun updateHeaderPill() {
+        val lockOn = app.prefs.voiceMatchEnabled && app.agentEngine.voiceMatch.isEnrolled()
+        binding.tvLockPill.text = if (lockOn) "LOCK: ON" else "LOCK"
+        binding.tvLockPill.setTextColor(
+            ContextCompat.getColor(this, if (lockOn) R.color.accent_emerald else R.color.text_secondary)
+        )
         val wakeOn = app.agentEngine.wakeEngine.isRunning()
         binding.tvWakePill.text = if (wakeOn) "WAKE: ON" else "WAKE: OFF"
         binding.tvWakePill.setTextColor(
@@ -654,6 +670,11 @@ class MainActivity : AppCompatActivity() {
         val overlay = if (Settings.canDrawOverlays(this)) (if (com.pocketmuse.agent.services.FloatingOrbService.isRunning) "ACTIVE" else "ALLOWED") else "OFF"
         val kws = if (app.agentEngine.wakeEngine.isUsingSherpa()) "Sherpa-ONNX ON" else "Speech Fallback"
         val live = if (app.agentEngine.geminiLive.canUseLive()) "READY (${app.prefs.geminiLiveModel})" else "Needs Gemini Key"
+        val vm = when {
+            !app.agentEngine.voiceMatch.isEnrolled() -> "Not trained"
+            app.prefs.voiceMatchEnabled -> "LOCKED (${(app.prefs.voiceMatchThreshold * 100).toInt()}%)"
+            else -> "Trained (OFF)"
+        }
         val mic = if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) "OK" else "Missing"
         val call = if (ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) "OK" else "Missing"
         val localAi = if (app.agentEngine.embeddedLlm.isLoaded()) "LOADED"
@@ -663,6 +684,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvSetupStatus.text =
             "Offline Wake Engine: $kws\n" +
                 "Gemini Live Voice: $live\n" +
+                "Voice Match Lock: $vm\n" +
                 "Floating Orb Overlay: $overlay\n" +
                 "Built-in Local AI: $localAi\n" +
                 "Accessibility (Apps Control): $acc\n" +
@@ -756,6 +778,58 @@ class MainActivity : AppCompatActivity() {
         binding.cbSherpaKws.isChecked = p.useSherpaKws
         binding.cbUseGeminiLive.isChecked = p.useGeminiLive
         binding.etGeminiLiveModel.setText(p.geminiLiveModel)
+        binding.cbDirectReply.isChecked = p.directReplyInApp
+        binding.cbDirectReply.setOnCheckedChangeListener { _, isChecked ->
+            p.directReplyInApp = isChecked
+        }
+
+        // Voice Match Lock UI
+        refreshVoiceMatchUi()
+        binding.cbVoiceMatch.setOnCheckedChangeListener { _, isChecked ->
+            if (isChecked && !app.agentEngine.voiceMatch.isEnrolled()) {
+                binding.cbVoiceMatch.isChecked = false
+                Toast.makeText(this, "Pehle \"Train Voice (3x)\" se apni awaz save karein!", Toast.LENGTH_SHORT).show()
+                return@setOnCheckedChangeListener
+            }
+            p.voiceMatchEnabled = isChecked
+            updateHeaderPill()
+            refreshVoiceMatchUi()
+        }
+        binding.rgVoiceMatchLevel.setOnCheckedChangeListener { _, checkedId ->
+            p.voiceMatchThreshold = if (checkedId == R.id.rbVoiceStrict) {
+                com.pocketmuse.agent.core.VoiceMatchEngine.STRICT_THRESHOLD
+            } else {
+                com.pocketmuse.agent.core.VoiceMatchEngine.DEFAULT_THRESHOLD
+            }
+            updateHeaderPill()
+        }
+        binding.btnTrainVoice.setOnClickListener {
+            val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            if (!hasMic) {
+                permsLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                return@setOnClickListener
+            }
+            startVoiceEnrollmentFlow()
+        }
+        binding.btnTestVoiceMatch.setOnClickListener {
+            val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            if (!hasMic) {
+                permsLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                return@setOnClickListener
+            }
+            testVoiceMatchNow()
+        }
+        binding.btnResetVoiceMatch.setOnClickListener {
+            app.agentEngine.voiceMatch.reset()
+            p.voiceMatchEnabled = false
+            binding.cbVoiceMatch.isChecked = false
+            refreshVoiceMatchUi()
+            updateHeaderPill()
+            Toast.makeText(this, "Voiceprint reset ho gaya.", Toast.LENGTH_SHORT).show()
+        }
+
         binding.cbJarvisSfx.isChecked = p.jarvisSfxEnabled
         binding.cbOfflineSpeech.isChecked = p.preferOfflineSpeech
         binding.cbUseGeminiTts.isChecked = p.useGeminiTts
@@ -880,6 +954,150 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun refreshVoiceMatchUi() {
+        val info = app.agentEngine.voiceMatch.getEnrollInfo()
+        val p = app.prefs
+        binding.cbVoiceMatch.isChecked = p.voiceMatchEnabled && info.enrolled
+        if (p.voiceMatchThreshold >= com.pocketmuse.agent.core.VoiceMatchEngine.STRICT_THRESHOLD - 0.01f) {
+            binding.rbVoiceStrict.isChecked = true
+        } else {
+            binding.rbVoiceBalanced.isChecked = true
+        }
+        binding.tvVoiceMatchStatus.text = if (info.enrolled) {
+            val state = if (p.voiceMatchEnabled) "LOCK ON" else "Trained (OFF)"
+            "Status: $state • ${info.sampleCount} clips • Consistency: ${info.consistencyPct}%"
+        } else {
+            "Status: Not trained yet — pehle 3x apni awaz record karein."
+        }
+        binding.tvVoiceMatchStatus.setTextColor(
+            ContextCompat.getColor(
+                this,
+                if (info.enrolled && p.voiceMatchEnabled) R.color.accent_emerald else R.color.text_secondary
+            )
+        )
+    }
+
+    private fun startVoiceEnrollmentFlow() {
+        val prompts = listOf(
+            "Clip 1/3: Bolein \"Hey Jarvis, aaj mosam kaisa hai\"",
+            "Clip 2/3: Bolein \"Jarvis, Antigravity kholo\"",
+            "Clip 3/3: Bolein \"Jarvis, time kya hua hai\""
+        )
+        val captured = mutableListOf<ShortArray>()
+        val tvMsg = TextView(this).apply {
+            text = "Shuru karne par 3 short clips (2.6s each) record hongi.\nPehle: ${prompts[0]}"
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+            textSize = 13.5f
+            setPadding(48, 32, 48, 24)
+        }
+        val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Train Voice Match (3x)")
+            .setView(tvMsg)
+            .setCancelable(false)
+            .setPositiveButton("Start") { _, _ -> }
+            .setNegativeButton("Cancel", null)
+            .create()
+
+        dialog.setOnShowListener {
+            val btn = dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE)
+            btn.setOnClickListener {
+                btn.isEnabled = false
+                lifecycleScope.launch {
+                    app.agentEngine.stopSpeaking()
+                    app.agentEngine.geminiLive.stopSession()
+                    app.agentEngine.wakeEngine.pauseForVoiceCheck()
+                    try {
+                        for (i in captured.size until prompts.size) {
+                            tvMsg.text = "${prompts[i]}\n\nRecording in 3...2..."
+                            kotlinx.coroutines.delay(900L)
+                            var peak = 0
+                            val res = app.agentEngine.voiceMatch.recordClip(2600L) { lvl ->
+                                val pct = (lvl * 100f).toInt().coerceIn(0, 100)
+                                if (pct > peak) peak = pct
+                                runOnUiThread {
+                                    tvMsg.text = "● RECORDING ${i + 1}/3\n${prompts[i]}\n\nMic Level: $pct%"
+                                }
+                            }
+                            if (res.isFailure) {
+                                tvMsg.text = "Mic error: ${res.exceptionOrNull()?.message}"
+                                btn.text = "Retry"
+                                btn.isEnabled = true
+                                return@launch
+                            }
+                            val pcm = res.getOrThrow()
+                            if (!app.agentEngine.voiceMatch.hasEnoughSpeech(pcm)) {
+                                tvMsg.text = "Clip ${i + 1} bahut quiet thi (peak $peak%). Thoda qareeb/tez bol kar Retry dabayein."
+                                btn.text = "Retry"
+                                btn.isEnabled = true
+                                return@launch
+                            }
+                            captured.add(pcm)
+                            tvMsg.text = "Clip ${i + 1}/3 saved! (peak $peak%)"
+                            kotlinx.coroutines.delay(500L)
+                        }
+
+                        val enrollRes = app.agentEngine.voiceMatch.enrollFromSamples(captured)
+                        enrollRes.fold(
+                            onSuccess = { info ->
+                                app.prefs.voiceMatchEnabled = true
+                                refreshVoiceMatchUi()
+                                updateHeaderPill()
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "Voice Match ON! Consistency: ${info.consistencyPct}%",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                                dialog.dismiss()
+                            },
+                            onFailure = { err ->
+                                tvMsg.text = "Train fail: ${err.message}"
+                                captured.clear()
+                                btn.text = "Retry"
+                                btn.isEnabled = true
+                            }
+                        )
+                    } finally {
+                        app.agentEngine.wakeEngine.resumeAfterVoiceCheck()
+                    }
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun testVoiceMatchNow() {
+        if (!app.agentEngine.voiceMatch.isEnrolled()) {
+            Toast.makeText(this, "Pehle \"Train Voice (3x)\" dabayein!", Toast.LENGTH_SHORT).show()
+            return
+        }
+        binding.tvVoiceMatchStatus.text = "● Testing... 2.4s bolen: \"Hey Jarvis\""
+        lifecycleScope.launch {
+            app.agentEngine.stopSpeaking()
+            app.agentEngine.geminiLive.stopSession()
+            app.agentEngine.wakeEngine.pauseForVoiceCheck()
+            try {
+                val res = app.agentEngine.voiceMatch.recordClip(2400L)
+                if (res.isFailure) {
+                    binding.tvVoiceMatchStatus.text = "Mic error: ${res.exceptionOrNull()?.message}"
+                    return@launch
+                }
+                val vr = app.agentEngine.voiceMatch.verify(res.getOrThrow(), app.prefs.voiceMatchThreshold)
+                val label = if (vr.matched) "MATCHED ✅ (${vr.similarityPct}%)" else "BLOCKED ❌ (${vr.similarityPct}%)"
+                binding.tvVoiceMatchStatus.text = "Test Result: $label — ${vr.reason}"
+                binding.tvVoiceMatchStatus.setTextColor(
+                    ContextCompat.getColor(
+                        this@MainActivity,
+                        if (vr.matched) R.color.accent_emerald else R.color.accent_rose
+                    )
+                )
+                if (vr.matched) com.pocketmuse.agent.core.JarvisSoundFx.playAckChime(app.prefs.jarvisSfxEnabled)
+                else com.pocketmuse.agent.core.JarvisSoundFx.playRejectChime(app.prefs.jarvisSfxEnabled)
+            } finally {
+                app.agentEngine.wakeEngine.resumeAfterVoiceCheck()
+            }
+        }
+    }
+
     private fun saveSettingsFromUi() {
         val p = app.prefs
         p.embeddedModelId = when {
@@ -906,6 +1124,13 @@ class MainActivity : AppCompatActivity() {
         p.useSherpaKws = binding.cbSherpaKws.isChecked
         p.useGeminiLive = binding.cbUseGeminiLive.isChecked
         p.geminiLiveModel = binding.etGeminiLiveModel.text.toString()
+        p.directReplyInApp = binding.cbDirectReply.isChecked
+        p.voiceMatchEnabled = binding.cbVoiceMatch.isChecked && app.agentEngine.voiceMatch.isEnrolled()
+        p.voiceMatchThreshold = if (binding.rbVoiceStrict.isChecked) {
+            com.pocketmuse.agent.core.VoiceMatchEngine.STRICT_THRESHOLD
+        } else {
+            com.pocketmuse.agent.core.VoiceMatchEngine.DEFAULT_THRESHOLD
+        }
         p.jarvisSfxEnabled = binding.cbJarvisSfx.isChecked
         p.preferOfflineSpeech = binding.cbOfflineSpeech.isChecked
         p.useGeminiTts = binding.cbUseGeminiTts.isChecked
@@ -929,6 +1154,7 @@ class MainActivity : AppCompatActivity() {
         p.localServerUrl = binding.etLocalUrl.text.toString()
         p.localServerModel = binding.etLocalModel.text.toString()
         updateHeaderPill()
+        refreshVoiceMatchUi()
     }
 
     private fun testSlot(slot: ProviderSlot) {

@@ -46,6 +46,7 @@ class AgentEngine(
     val embeddedLlm = EmbeddedLocalLlm(context, prefs)
     val geminiTts = GeminiTtsClient(context, prefs)
     val selfImprover = SelfImprovementEngine(context, prefs, memoryStore)
+    val voiceMatch = VoiceMatchEngine(context)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val pendingApprovals = ConcurrentHashMap<String, PendingApproval>()
@@ -74,7 +75,27 @@ class AgentEngine(
     val geminiLive = GeminiLiveClient(
         context = context,
         prefs = prefs,
+        voiceMatch = voiceMatch,
         onToolCall = { name, args -> executeLiveToolCall(name, args) },
+        onVoiceBlocked = { reason ->
+            appendMessage(
+                ChatMessage(
+                    sender = MessageSender.SYSTEM,
+                    text = "Voice Match Lock: $reason",
+                    sourceBadge = "LOCK"
+                )
+            )
+            memoryStore.appendAudit(
+                com.pocketmuse.agent.data.AuditEntry(
+                    input = "live_voice",
+                    actionType = "voice_lock_block",
+                    source = "LOCK",
+                    latencyMs = 0L,
+                    success = false,
+                    summary = reason
+                )
+            )
+        },
         onTranscript = { isUser, text ->
             appendMessage(
                 ChatMessage(
@@ -207,7 +228,62 @@ class AgentEngine(
             }
         }
 
+        // Voice Match speaker verification for voice-captured commands in Speech-Mic mode
+        // (Android's SpeechRecognizer does not expose raw PCM, so we run a crisp 1.8s PCM check.)
+        if (fromBackground && prefs.voiceMatchEnabled && voiceMatch.isEnrolled()) {
+            scope.launch {
+                _liveStatusHint.value = "Voice Match check — 2 sec bolen: \"Jarvis\""
+                _visualState.value = JarvisVisualState.COMMAND_LISTEN
+                wakeEngine.pauseForVoiceCheck()
+                val rec = voiceMatch.recordClip(durationMs = 1900L) { lvl ->
+                    _activeAudioLevel.value = lvl
+                }
+                wakeEngine.resumeAfterVoiceCheck()
+                if (rec.isFailure) {
+                    val err = rec.exceptionOrNull()?.message ?: "mic busy"
+                    _liveStatusHint.value = "Voice check failed: $err"
+                    appendMessage(
+                        ChatMessage(
+                            sender = MessageSender.SYSTEM,
+                            text = "Voice Match check nahi ho saka ($err) — command rok di gayi.",
+                            sourceBadge = "LOCK"
+                        )
+                    )
+                    return@launch
+                }
+                val vr = voiceMatch.verify(rec.getOrThrow(), prefs.voiceMatchThreshold)
+                if (!vr.matched) {
+                    JarvisSoundFx.playRejectChime(prefs.jarvisSfxEnabled)
+                    val msg = "Voice Match blocked (${vr.similarityPct}%): \"$clean\""
+                    _liveStatusHint.value = "Voice mismatch (${vr.similarityPct}%) — blocked!"
+                    appendMessage(
+                        ChatMessage(
+                            sender = MessageSender.SYSTEM,
+                            text = msg,
+                            sourceBadge = "LOCK"
+                        )
+                    )
+                    memoryStore.appendAudit(
+                        com.pocketmuse.agent.data.AuditEntry(
+                            input = clean,
+                            actionType = "voice_lock_block",
+                            source = "LOCK",
+                            latencyMs = 0L,
+                            success = false,
+                            summary = vr.reason
+                        )
+                    )
+                    return@launch
+                }
+                _liveStatusHint.value = "Voice OK (${vr.similarityPct}%) — executing!"
+                appendMessage(ChatMessage(sender = MessageSender.USER, text = clean))
+                runGoal(clean, fromBackground)
+            }
+            return
+        }
+
         appendMessage(ChatMessage(sender = MessageSender.USER, text = clean))
+        _liveStatusHint.value = "Thinking: \"${clean.take(28)}\"..."
         scope.launch {
             runGoal(clean, fromBackground)
         }
@@ -655,7 +731,8 @@ class AgentEngine(
                         pendingFollowUpListen = false
                         wakeEngine.resumeAfterSpeech(nextFollow)
                     },
-                    onError = {
+                    onError = { err ->
+                        _liveStatusHint.value = "HD TTS skipped ($err) — Phone voice"
                         speakWithAndroidTts(spoken, followUpListen)
                     }
                 )
@@ -684,6 +761,14 @@ class AgentEngine(
         }
         tts = TextToSpeech(context) { status ->
             if (status == TextToSpeech.SUCCESS) {
+                runCatching {
+                    tts?.setAudioAttributes(
+                        android.media.AudioAttributes.Builder()
+                            .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                }
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
                         _visualState.value = JarvisVisualState.SPEAKING
