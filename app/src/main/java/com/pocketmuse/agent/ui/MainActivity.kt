@@ -180,6 +180,9 @@ class MainActivity : AppCompatActivity() {
         } else if (app.prefs.sherpaDisabledReason.isNotBlank()) {
             Toast.makeText(this, app.prefs.sherpaDisabledReason, Toast.LENGTH_LONG).show()
             app.prefs.sherpaDisabledReason = ""
+        } else if (app.prefs.speakerModelDisabledReason.isNotBlank()) {
+            Toast.makeText(this, app.prefs.speakerModelDisabledReason, Toast.LENGTH_LONG).show()
+            app.prefs.speakerModelDisabledReason = ""
         }
     }
 
@@ -203,11 +206,14 @@ class MainActivity : AppCompatActivity() {
         updateHeaderPill()
         refreshVoiceMatchUi()
         app.agentEngine.embeddedLlm.refreshStateFromDisk()
+        // Pre-warm Gemini Live silently while app is open for 0ms Siri-speed start!
+        app.agentEngine.geminiLive.prewarmIfReady()
     }
 
     override fun onPause() {
         super.onPause()
         app.agentEngine.wakeEngine.isAppForeground = false
+        app.agentEngine.geminiLive.releaseIdlePrewarm()
     }
 
     private fun setupHeaderAndTabs() {
@@ -671,8 +677,12 @@ class MainActivity : AppCompatActivity() {
         val kws = if (app.agentEngine.wakeEngine.isUsingSherpa()) "Sherpa-ONNX ON" else "Speech Fallback"
         val live = if (app.agentEngine.geminiLive.canUseLive()) "READY (${app.prefs.geminiLiveModel})" else "Needs Gemini Key"
         val vm = when {
-            !app.agentEngine.voiceMatch.isEnrolled() -> "Not trained"
-            app.prefs.voiceMatchEnabled -> "LOCKED (${(app.prefs.voiceMatchThreshold * 100).toInt()}%)"
+            !app.agentEngine.voiceMatch.isEnrolled() -> "Not trained (${app.agentEngine.voiceMatch.activeEngineLabel()})"
+            app.prefs.voiceMatchEnabled -> {
+                val info = app.agentEngine.voiceMatch.getEnrollInfo()
+                val pct = (app.agentEngine.voiceMatch.effectiveThreshold() * 100).toInt()
+                "LOCKED (${info.modelLabel}, $pct%)"
+            }
             else -> "Trained (OFF)"
         }
         val mic = if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) "OK" else "Missing"
@@ -782,9 +792,49 @@ class MainActivity : AppCompatActivity() {
         binding.cbDirectReply.setOnCheckedChangeListener { _, isChecked ->
             p.directReplyInApp = isChecked
         }
+        binding.cbLivePrewarm.isChecked = p.liveAutoPrewarm
+        binding.cbLivePrewarm.setOnCheckedChangeListener { _, isChecked ->
+            p.liveAutoPrewarm = isChecked
+            if (isChecked) app.agentEngine.geminiLive.prewarmIfReady()
+            else app.agentEngine.geminiLive.releaseIdlePrewarm()
+        }
+        binding.cbScreenOffWakeLock.isChecked = p.screenOffWakeLock
+        binding.cbScreenOffWakeLock.setOnCheckedChangeListener { _, isChecked ->
+            p.screenOffWakeLock = isChecked
+            startJarvisServiceIfAllowed()
+        }
 
-        // Voice Match Lock UI
+        // Neural Voice Match Lock UI
         refreshVoiceMatchUi()
+        binding.btnDownloadNeuralVoice.setOnClickListener {
+            binding.btnDownloadNeuralVoice.isEnabled = false
+            binding.pbNeuralDownload.visibility = View.VISIBLE
+            binding.pbNeuralDownload.progress = 0
+            lifecycleScope.launch {
+                val res = app.agentEngine.voiceMatch.downloadNeuralModel { pct, status ->
+                    runOnUiThread {
+                        binding.pbNeuralDownload.progress = pct
+                        binding.tvVoiceEngineLabel.text = status
+                    }
+                }
+                binding.pbNeuralDownload.visibility = View.GONE
+                binding.btnDownloadNeuralVoice.isEnabled = true
+                res.fold(
+                    onSuccess = {
+                        refreshVoiceMatchUi()
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Neural CAM++_LM READY! Ab \"Train Voice (3x)\" dabayein.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    },
+                    onFailure = { err ->
+                        binding.tvVoiceEngineLabel.text = "Download fail: ${err.message}"
+                        Toast.makeText(this@MainActivity, "Download failed: ${err.message}", Toast.LENGTH_LONG).show()
+                    }
+                )
+            }
+        }
         binding.cbVoiceMatch.setOnCheckedChangeListener { _, isChecked ->
             if (isChecked && !app.agentEngine.voiceMatch.isEnrolled()) {
                 binding.cbVoiceMatch.isChecked = false
@@ -796,11 +846,9 @@ class MainActivity : AppCompatActivity() {
             refreshVoiceMatchUi()
         }
         binding.rgVoiceMatchLevel.setOnCheckedChangeListener { _, checkedId ->
-            p.voiceMatchThreshold = if (checkedId == R.id.rbVoiceStrict) {
-                com.pocketmuse.agent.core.VoiceMatchEngine.STRICT_THRESHOLD
-            } else {
-                com.pocketmuse.agent.core.VoiceMatchEngine.DEFAULT_THRESHOLD
-            }
+            p.voiceMatchStrict = (checkedId == R.id.rbVoiceStrict)
+            p.voiceMatchThreshold = app.agentEngine.voiceMatch.effectiveThreshold(p.voiceMatchStrict)
+            refreshVoiceMatchUi()
             updateHeaderPill()
         }
         binding.btnTrainVoice.setOnClickListener {
@@ -955,24 +1003,51 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshVoiceMatchUi() {
-        val info = app.agentEngine.voiceMatch.getEnrollInfo()
+        val vm = app.agentEngine.voiceMatch
+        val info = vm.getEnrollInfo()
         val p = app.prefs
-        binding.cbVoiceMatch.isChecked = p.voiceMatchEnabled && info.enrolled
-        if (p.voiceMatchThreshold >= com.pocketmuse.agent.core.VoiceMatchEngine.STRICT_THRESHOLD - 0.01f) {
-            binding.rbVoiceStrict.isChecked = true
+        val neuralReady = vm.isNeuralDownloaded()
+        val neuralActive = (neuralReady && !info.enrolled) || info.isNeural
+
+        binding.tvVoiceEngineLabel.text = "Engine: ${vm.activeEngineLabel()}"
+        binding.tvVoiceEngineLabel.setTextColor(
+            ContextCompat.getColor(
+                this,
+                if (neuralReady) R.color.accent_emerald else R.color.accent_amber
+            )
+        )
+        binding.btnDownloadNeuralVoice.visibility = if (neuralReady) View.GONE else View.VISIBLE
+
+        if (neuralActive) {
+            binding.rbVoiceBalanced.text = "Balanced (${(com.pocketmuse.agent.core.VoiceMatchEngine.NEURAL_BALANCED_THRESHOLD * 100).toInt()}%)"
+            binding.rbVoiceStrict.text = "Strict (${(com.pocketmuse.agent.core.VoiceMatchEngine.NEURAL_STRICT_THRESHOLD * 100).toInt()}%)"
         } else {
-            binding.rbVoiceBalanced.isChecked = true
+            binding.rbVoiceBalanced.text = "Balanced (${(com.pocketmuse.agent.core.VoiceMatchEngine.MFCC_BALANCED_THRESHOLD * 100).toInt()}%)"
+            binding.rbVoiceStrict.text = "Strict (${(com.pocketmuse.agent.core.VoiceMatchEngine.MFCC_STRICT_THRESHOLD * 100).toInt()}%)"
         }
-        binding.tvVoiceMatchStatus.text = if (info.enrolled) {
-            val state = if (p.voiceMatchEnabled) "LOCK ON" else "Trained (OFF)"
-            "Status: $state • ${info.sampleCount} clips • Consistency: ${info.consistencyPct}%"
-        } else {
-            "Status: Not trained yet — pehle 3x apni awaz record karein."
+
+        binding.cbVoiceMatch.isChecked = p.voiceMatchEnabled && info.enrolled
+        if (p.voiceMatchStrict) binding.rbVoiceStrict.isChecked = true
+        else binding.rbVoiceBalanced.isChecked = true
+
+        binding.tvVoiceMatchStatus.text = when {
+            vm.needsRetrainForNeural() ->
+                "Neural CAM++ ready! Purana MFCC voiceprint replace karne ke liye \"Train Voice (3x)\" dabayein."
+            info.enrolled -> {
+                val state = if (p.voiceMatchEnabled) "LOCK ON" else "Trained (OFF)"
+                val pct = (vm.effectiveThreshold(p.voiceMatchStrict) * 100).toInt()
+                "Status: $state • ${info.modelLabel} ($pct%) • Consistency: ${info.consistencyPct}%"
+            }
+            else -> "Status: Not trained yet — pehle model download aur 3x apni awaz record karein."
         }
         binding.tvVoiceMatchStatus.setTextColor(
             ContextCompat.getColor(
                 this,
-                if (info.enrolled && p.voiceMatchEnabled) R.color.accent_emerald else R.color.text_secondary
+                when {
+                    vm.needsRetrainForNeural() -> R.color.accent_amber
+                    info.enrolled && p.voiceMatchEnabled -> R.color.accent_emerald
+                    else -> R.color.text_secondary
+                }
             )
         )
     }
@@ -985,7 +1060,7 @@ class MainActivity : AppCompatActivity() {
         )
         val captured = mutableListOf<ShortArray>()
         val tvMsg = TextView(this).apply {
-            text = "Shuru karne par 3 short clips (2.6s each) record hongi.\nPehle: ${prompts[0]}"
+            text = "Shuru karne par 3 short clips (2.6s each) record hongi.\nEngine: ${app.agentEngine.voiceMatch.activeEngineLabel()}\nPehle: ${prompts[0]}"
             setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
             textSize = 13.5f
             setPadding(48, 32, 48, 24)
@@ -1036,15 +1111,18 @@ class MainActivity : AppCompatActivity() {
                             kotlinx.coroutines.delay(500L)
                         }
 
-                        val enrollRes = app.agentEngine.voiceMatch.enrollFromSamples(captured)
+                        val enrollRes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            app.agentEngine.voiceMatch.enrollFromSamples(captured)
+                        }
                         enrollRes.fold(
                             onSuccess = { info ->
                                 app.prefs.voiceMatchEnabled = true
+                                app.prefs.voiceMatchThreshold = app.agentEngine.voiceMatch.effectiveThreshold(app.prefs.voiceMatchStrict)
                                 refreshVoiceMatchUi()
                                 updateHeaderPill()
                                 Toast.makeText(
                                     this@MainActivity,
-                                    "Voice Match ON! Consistency: ${info.consistencyPct}%",
+                                    "${info.modelLabel} ON! Consistency: ${info.consistencyPct}%",
                                     Toast.LENGTH_LONG
                                 ).show()
                                 dialog.dismiss()
@@ -1081,8 +1159,10 @@ class MainActivity : AppCompatActivity() {
                     binding.tvVoiceMatchStatus.text = "Mic error: ${res.exceptionOrNull()?.message}"
                     return@launch
                 }
-                val vr = app.agentEngine.voiceMatch.verify(res.getOrThrow(), app.prefs.voiceMatchThreshold)
-                val label = if (vr.matched) "MATCHED ✅ (${vr.similarityPct}%)" else "BLOCKED ❌ (${vr.similarityPct}%)"
+                val vr = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    app.agentEngine.voiceMatch.verify(res.getOrThrow(), app.prefs.voiceMatchStrict)
+                }
+                val label = if (vr.matched) "MATCHED ✅" else "BLOCKED ❌"
                 binding.tvVoiceMatchStatus.text = "Test Result: $label — ${vr.reason}"
                 binding.tvVoiceMatchStatus.setTextColor(
                     ContextCompat.getColor(
@@ -1125,12 +1205,11 @@ class MainActivity : AppCompatActivity() {
         p.useGeminiLive = binding.cbUseGeminiLive.isChecked
         p.geminiLiveModel = binding.etGeminiLiveModel.text.toString()
         p.directReplyInApp = binding.cbDirectReply.isChecked
+        p.liveAutoPrewarm = binding.cbLivePrewarm.isChecked
+        p.screenOffWakeLock = binding.cbScreenOffWakeLock.isChecked
         p.voiceMatchEnabled = binding.cbVoiceMatch.isChecked && app.agentEngine.voiceMatch.isEnrolled()
-        p.voiceMatchThreshold = if (binding.rbVoiceStrict.isChecked) {
-            com.pocketmuse.agent.core.VoiceMatchEngine.STRICT_THRESHOLD
-        } else {
-            com.pocketmuse.agent.core.VoiceMatchEngine.DEFAULT_THRESHOLD
-        }
+        p.voiceMatchStrict = binding.rbVoiceStrict.isChecked
+        p.voiceMatchThreshold = app.agentEngine.voiceMatch.effectiveThreshold(p.voiceMatchStrict)
         p.jarvisSfxEnabled = binding.cbJarvisSfx.isChecked
         p.preferOfflineSpeech = binding.cbOfflineSpeech.isChecked
         p.useGeminiTts = binding.cbUseGeminiTts.isChecked

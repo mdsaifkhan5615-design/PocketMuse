@@ -46,7 +46,7 @@ class AgentEngine(
     val embeddedLlm = EmbeddedLocalLlm(context, prefs)
     val geminiTts = GeminiTtsClient(context, prefs)
     val selfImprover = SelfImprovementEngine(context, prefs, memoryStore)
-    val voiceMatch = VoiceMatchEngine(context)
+    val voiceMatch = VoiceMatchEngine(context, prefs)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val pendingApprovals = ConcurrentHashMap<String, PendingApproval>()
@@ -136,6 +136,9 @@ class AgentEngine(
         onWakePromptNeeded = {
             handleWakeTriggered()
         },
+        onUnclearSpeech = {
+            speakClarifyPrompt()
+        },
         onBargeIn = {
             stopSpeaking()
             if (geminiLive.isActive()) geminiLive.stopSession()
@@ -149,6 +152,12 @@ class AgentEngine(
 
     init {
         selfImprover.scheduleNightlyWorker()
+        // Warm neural speaker verification model off main thread if downloaded (crash-guarded)
+        scope.launch {
+            if (voiceMatch.isNeuralDownloaded()) {
+                voiceMatch.ensureNeuralLoaded()
+            }
+        }
         scope.launch {
             combine(wakeEngine.audioLevel, geminiLive.audioLevel) { w, l ->
                 if (geminiLive.isActive()) l else w
@@ -207,6 +216,13 @@ class AgentEngine(
         speakText(greet, force = true, followUpListen = true)
     }
 
+    private fun speakClarifyPrompt() {
+        val msg = "Saaf samajh nahi aaya Boss, dobara bolein?"
+        _liveStatusHint.value = msg
+        _visualState.value = JarvisVisualState.SPEAKING
+        speakText(msg, force = true, followUpListen = true)
+    }
+
     fun submitUserMessage(text: String, fromBackground: Boolean = false) {
         val clean = text.trim()
         if (clean.isEmpty()) return
@@ -235,7 +251,7 @@ class AgentEngine(
                 _liveStatusHint.value = "Voice Match check — 2 sec bolen: \"Jarvis\""
                 _visualState.value = JarvisVisualState.COMMAND_LISTEN
                 wakeEngine.pauseForVoiceCheck()
-                val rec = voiceMatch.recordClip(durationMs = 1900L) { lvl ->
+                val rec = voiceMatch.recordClip(durationMs = 1800L) { lvl ->
                     _activeAudioLevel.value = lvl
                 }
                 wakeEngine.resumeAfterVoiceCheck()
@@ -251,11 +267,11 @@ class AgentEngine(
                     )
                     return@launch
                 }
-                val vr = voiceMatch.verify(rec.getOrThrow(), prefs.voiceMatchThreshold)
+                val vr = voiceMatch.verify(rec.getOrThrow(), prefs.voiceMatchStrict)
                 if (!vr.matched) {
                     JarvisSoundFx.playRejectChime(prefs.jarvisSfxEnabled)
                     val msg = "Voice Match blocked (${vr.similarityPct}%): \"$clean\""
-                    _liveStatusHint.value = "Voice mismatch (${vr.similarityPct}%) — blocked!"
+                    _liveStatusHint.value = "${vr.reason} — blocked!"
                     appendMessage(
                         ChatMessage(
                             sender = MessageSender.SYSTEM,
@@ -275,7 +291,7 @@ class AgentEngine(
                     )
                     return@launch
                 }
-                _liveStatusHint.value = "Voice OK (${vr.similarityPct}%) — executing!"
+                _liveStatusHint.value = "${vr.reason} — executing!"
                 appendMessage(ChatMessage(sender = MessageSender.USER, text = clean))
                 runGoal(clean, fromBackground)
             }
@@ -604,16 +620,20 @@ class AgentEngine(
     }
 
     private fun buildStepPrompt(goal: String, scratchpad: List<String>, step: Int, maxSteps: Int): String {
-        val screen = if (AgentAccessibilityService.isConnected()) {
-            AgentAccessibilityService.instance?.dumpScreenSummary(22).orEmpty()
-        } else {
-            "Accessibility OFF"
-        }
+        val lower = goal.lowercase(Locale.ROOT)
+        val needsScreen = step > 1 || listOf(
+            "screen", "tap", "click", "scroll", "type", "likho", "send", "button",
+            "parho", "read", "menu", "back", "home", "setting", "whatsapp", "antigravity",
+            "chatgpt", "gemini", "chrome", "youtube", "screenshot", "bhejo"
+        ).any { lower.contains(it) }
         return buildString {
             appendLine("User: $goal (Step $step/$maxSteps)")
             if (scratchpad.isNotEmpty()) scratchpad.forEach { appendLine("- $it") }
-            appendLine("Screen:\n$screen")
-            appendLine("One JSON object only.")
+            if (needsScreen && AgentAccessibilityService.isConnected()) {
+                val screen = AgentAccessibilityService.instance?.dumpScreenSummary(22).orEmpty()
+                appendLine("Screen:\n$screen")
+            }
+            appendLine("One JSON object only. Keep reply crisp (1 short sentence).")
         }
     }
 

@@ -96,6 +96,27 @@ class GeminiLiveClient(
     @Volatile
     private var lastRxHintMs = 0L
 
+    @Volatile
+    private var prewarmed = false
+
+    @Volatile
+    private var prewarmOnly = false
+
+    @Volatile
+    private var turnVoiceChecked = false
+
+    @Volatile
+    private var turnBlocked = false
+
+    @Volatile
+    private var prewarmExpireJob: Job? = null
+
+    @Volatile
+    private var noReplyJob: Job? = null
+
+    @Volatile
+    private var userWasSpeaking = false
+
     // Rolling 2.5-second 16kHz PCM16 ring buffer for Voice Match speaker verification
     private val pcmLock = Any()
     private val pcmRing = ShortArray(INPUT_SAMPLE_RATE * 5 / 2)
@@ -110,8 +131,56 @@ class GeminiLiveClient(
 
     fun isActive(): Boolean = active
 
+    fun isPrewarmed(): Boolean = prewarmed && setupReady && webSocket != null
+
     fun canUseLive(): Boolean =
         prefs.useGeminiLive && prefs.geminiApiKey.isNotBlank()
+
+    /**
+     * Silently connects and completes `setupComplete` while the app is open so tapping Orb/Talk
+     * starts full-duplex Siri-speed audio in 0ms with zero cold-connect wait!
+     */
+    fun prewarmIfReady() {
+        if (!prefs.liveAutoPrewarm || !canUseLive()) return
+        if (active || webSocket != null) return
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) return
+
+        prewarmOnly = true
+        prewarmed = false
+        setupReady = false
+        gotAnyServerOutput = false
+        userRequestedStop = false
+        val modelId = prefs.geminiLiveModel.ifBlank { AppPrefs.DEFAULT_GEMINI_LIVE_MODEL }
+        val apiKey = prefs.geminiApiKey.trim()
+        val url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey"
+        val req = Request.Builder().url(url).build()
+
+        prewarmExpireJob?.cancel()
+        prewarmExpireJob = scope.launch {
+            delay(95_000L) // Close cleanly before Google's 120s idle timeout
+            if (prewarmOnly && !active) {
+                releaseIdlePrewarm()
+            }
+        }
+
+        webSocket = wsClient.newWebSocket(req, createSocketListener(modelId))
+    }
+
+    fun releaseIdlePrewarm() {
+        prewarmExpireJob?.cancel()
+        prewarmExpireJob = null
+        if (!active && (prewarmOnly || prewarmed)) {
+            prewarmOnly = false
+            prewarmed = false
+            setupReady = false
+            userRequestedStop = true
+            val ws = webSocket
+            webSocket = null
+            runCatching { ws?.close(1000, "idle_release") }
+        }
+    }
 
     fun startSession(initialTextPrompt: String? = null): Boolean {
         if (!canUseLive()) return false
@@ -122,11 +191,42 @@ class GeminiLiveClient(
             return false
         }
 
+        // Fast path: reuse already pre-warmed socket for 0ms Siri-speed start!
+        val existingWs = webSocket
+        if (prewarmed && setupReady && existingWs != null && !active) {
+            prewarmExpireJob?.cancel()
+            prewarmExpireJob = null
+            prewarmOnly = false
+            prewarmed = false
+            active = true
+            gotAnyServerOutput = false
+            userRequestedStop = false
+            turnVoiceChecked = false
+            turnBlocked = false
+            userWasSpeaking = false
+            clearPcmRing()
+            transcriptBufferUser.clear()
+            transcriptBufferAgent.clear()
+            initAudioTrack()
+            onVisualState(JarvisVisualState.COMMAND_LISTEN)
+            onStatusHint("LIVE READY (instant) — bolen Boss!")
+            if (!initialTextPrompt.isNullOrBlank()) {
+                sendTextTurn(initialTextPrompt)
+            }
+            startMicStreaming(existingWs)
+            return true
+        }
+
         stopSession()
+        prewarmOnly = false
+        prewarmed = false
         active = true
         setupReady = false
         gotAnyServerOutput = false
         userRequestedStop = false
+        turnVoiceChecked = false
+        turnBlocked = false
+        userWasSpeaking = false
         pendingInitialPrompt = initialTextPrompt
         lastRxHintMs = 0L
         clearPcmRing()
@@ -143,7 +243,7 @@ class GeminiLiveClient(
         initAudioTrack()
 
         setupTimeoutJob = scope.launch {
-            delay(7500L)
+            delay(6000L)
             if (active && !setupReady && !userRequestedStop) {
                 val msg = "Live setup timeout ($modelId) — switching to Speech Mic"
                 onStatusHint(msg)
@@ -151,40 +251,63 @@ class GeminiLiveClient(
             }
         }
 
-        webSocket = wsClient.newWebSocket(req, object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
-                onStatusHint("Live WS open — setting up...")
-                sendSetup(webSocket, modelId)
-            }
+        webSocket = wsClient.newWebSocket(req, createSocketListener(modelId))
+        return true
+    }
 
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                handleServerJson(webSocket, text)
-            }
+    private fun createSocketListener(modelId: String) = object : WebSocketListener() {
+        override fun onOpen(webSocket: WebSocket, response: Response) {
+            if (!prewarmOnly) onStatusHint("Live WS open — setting up...")
+            sendSetup(webSocket, modelId)
+        }
 
-            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                webSocket.close(1000, null)
-                if (!userRequestedStop && (!setupReady || !gotAnyServerOutput)) {
-                    val msg = "Live rejected ($code): ${reason.ifBlank { "check model/key" }}"
-                    onStatusHint(msg)
-                    finishInternal(fallbackReason = msg)
-                }
-            }
+        override fun onMessage(webSocket: WebSocket, text: String) {
+            handleServerJson(webSocket, text)
+        }
 
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                val shouldFallback = !userRequestedStop && !gotAnyServerOutput && code != 1000
-                val msg = if (shouldFallback) "Live closed ($code): ${reason.ifBlank { "no reply" }}" else null
-                if (msg != null) onStatusHint(msg)
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            webSocket.close(1000, null)
+            if (prewarmOnly && !active) {
+                prewarmOnly = false
+                prewarmed = false
+                setupReady = false
+                if (this@GeminiLiveClient.webSocket === webSocket) this@GeminiLiveClient.webSocket = null
+                return
+            }
+            if (!userRequestedStop && (!setupReady || !gotAnyServerOutput)) {
+                val msg = "Live rejected ($code): ${reason.ifBlank { "check model/key" }}"
+                onStatusHint(msg)
                 finishInternal(fallbackReason = msg)
             }
+        }
 
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                val errDetail = response?.let { "HTTP ${it.code}" } ?: (t.message ?: "connection failed")
-                val msg = "Live error: $errDetail"
-                if (!userRequestedStop) onStatusHint(msg)
-                finishInternal(fallbackReason = if (!userRequestedStop && !gotAnyServerOutput) msg else null)
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            if (prewarmOnly && !active) {
+                prewarmOnly = false
+                prewarmed = false
+                setupReady = false
+                if (this@GeminiLiveClient.webSocket === webSocket) this@GeminiLiveClient.webSocket = null
+                return
             }
-        })
-        return true
+            val shouldFallback = !userRequestedStop && !gotAnyServerOutput && code != 1000
+            val msg = if (shouldFallback) "Live closed ($code): ${reason.ifBlank { "no reply" }}" else null
+            if (msg != null) onStatusHint(msg)
+            finishInternal(fallbackReason = msg)
+        }
+
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            if (prewarmOnly && !active) {
+                prewarmOnly = false
+                prewarmed = false
+                setupReady = false
+                if (this@GeminiLiveClient.webSocket === webSocket) this@GeminiLiveClient.webSocket = null
+                return
+            }
+            val errDetail = response?.let { "HTTP ${it.code}" } ?: (t.message ?: "connection failed")
+            val msg = "Live error: $errDetail"
+            if (!userRequestedStop) onStatusHint(msg)
+            finishInternal(fallbackReason = if (!userRequestedStop && !gotAnyServerOutput) msg else null)
+        }
     }
 
     private fun sendSetup(ws: WebSocket, modelId: String) {
@@ -194,8 +317,9 @@ class GeminiLiveClient(
         val systemText = """
             You are Jarvis, the user's friendly, fast, sharp personal AI assistant on their HONOR 600 Android 16 phone in ${prefs.userCity}, UAE.
             Talk in natural Roman Urdu / Urdu / English matching how the user speaks.
-            Keep every reply concise (1-2 crisp sentences max), warm, friendly, and quick.
-            Use the provided tools for phone actions, calls, Antigravity app, time, date, weather, rain, news, reminders, notifications, and screen control.
+            Reply immediately like Siri (1 crisp sentence max, ultra fast, never ramble).
+            If audio is unclear, noisy, or you did not understand, immediately say: "Saaf samajh nahi aaya Boss, dobara bolein?".
+            Never stay silent. Use the provided tools for phone actions, calls, Antigravity app, time, date, weather, rain, news, reminders, notifications, and screen control.
         """.trimIndent()
 
         val setup = JSONObject()
@@ -284,6 +408,10 @@ class GeminiLiveClient(
                 setupReady = true
                 setupTimeoutJob?.cancel()
                 setupTimeoutJob = null
+                if (prewarmOnly && !active) {
+                    prewarmed = true
+                    return
+                }
                 onVisualState(JarvisVisualState.COMMAND_LISTEN)
                 onStatusHint("LIVE READY — bolen Boss!")
                 val initPrompt = pendingInitialPrompt
@@ -301,6 +429,10 @@ class GeminiLiveClient(
                 val code = serverErr.optInt("code", -1)
                 val msgText = serverErr.optString("message").ifBlank { serverErr.toString().take(120) }
                 val msg = "Live API error ($code): ${msgText.take(90)}"
+                if (prewarmOnly && !active) {
+                    releaseIdlePrewarm()
+                    return
+                }
                 onStatusHint(msg)
                 finishInternal(fallbackReason = msg)
                 return
@@ -308,39 +440,35 @@ class GeminiLiveClient(
 
             val goAway = root.optJSONObject("goAway")
             if (goAway != null) {
+                if (prewarmOnly && !active) {
+                    releaseIdlePrewarm()
+                    return
+                }
                 val tl = goAway.optString("timeLeft")
                 onStatusHint("Live session ending soon ($tl)")
             }
 
             val toolCall = root.optJSONObject("toolCall")
             if (toolCall != null) {
+                noReplyJob?.cancel()
                 val calls = toolCall.optJSONArray("functionCalls")
                 if (calls != null && calls.length() > 0) {
                     gotAnyServerOutput = true
-                    onVisualState(JarvisVisualState.THINKING)
                     scope.launch {
                         val responses = JSONArray()
                         var shouldEnd = false
+                        val blocked = verifyTurnSpeakerIfNeeded("tool call")
                         for (i in 0 until calls.length()) {
                             val c = calls.getJSONObject(i)
                             val id = c.optString("id")
                             val name = c.optString("name")
                             val args = c.optJSONObject("args") ?: JSONObject()
-                            val resultText = if (name == "end_live_session") {
+                            onStatusHint(if (blocked) "Voice locked — blocked $name" else "Live: $name...")
+                            val resultText = if (name == "end_live_session" && !blocked) {
                                 shouldEnd = true
                                 "Ending live session, goodbye Boss."
-                            } else if (prefs.voiceMatchEnabled && voiceMatch.isEnrolled()) {
-                                val pcmSnap = snapshotRecentPcm()
-                                val vr = voiceMatch.verify(pcmSnap, prefs.voiceMatchThreshold)
-                                if (vr.hasVoice && !vr.matched) {
-                                    JarvisSoundFx.playRejectChime(prefs.jarvisSfxEnabled)
-                                    val blockMsg = "Voice mismatch (${vr.similarityPct}%) — \"$name\" blocked!"
-                                    onStatusHint(blockMsg)
-                                    onVoiceBlocked(blockMsg)
-                                    "BLOCKED: Speaker voice did not match the phone owner (${vr.similarityPct}%). Politely refuse to run $name."
-                                } else {
-                                    onToolCall(name, args)
-                                }
+                            } else if (blocked) {
+                                "BLOCKED: Speaker voice did not match the phone owner. Refuse politely in 1 short sentence."
                             } else {
                                 onToolCall(name, args)
                             }
@@ -358,7 +486,7 @@ class GeminiLiveClient(
                             ).toString()
                         )
                         if (shouldEnd) {
-                            delay(900)
+                            delay(800)
                             stopSession()
                         }
                     }
@@ -369,6 +497,9 @@ class GeminiLiveClient(
 
             if (sc.optBoolean("interrupted", false)) {
                 flushAudioPlayback()
+                noReplyJob?.cancel()
+                turnVoiceChecked = false
+                turnBlocked = false
                 onVisualState(JarvisVisualState.COMMAND_LISTEN)
                 onStatusHint("Sun raha hoon Boss...")
             }
@@ -378,48 +509,89 @@ class GeminiLiveClient(
                 onStatusHint("Aap: ${transcriptBufferUser.toString().takeLast(36)}")
             }
             sc.optJSONObject("outputTranscription")?.optString("text")?.takeIf { it.isNotEmpty() }?.let {
+                noReplyJob?.cancel()
                 gotAnyServerOutput = true
-                transcriptBufferAgent.append(it)
-                val now = System.currentTimeMillis()
-                if (now - lastRxHintMs > 500L) {
-                    lastRxHintMs = now
-                    onStatusHint("Jarvis: ${transcriptBufferAgent.toString().takeLast(40)}")
+                if (!turnBlocked) {
+                    transcriptBufferAgent.append(it)
+                    val now = System.currentTimeMillis()
+                    if (now - lastRxHintMs > 400L) {
+                        lastRxHintMs = now
+                        onStatusHint("Jarvis: ${transcriptBufferAgent.toString().takeLast(40)}")
+                    }
                 }
             }
 
             val parts = sc.optJSONObject("modelTurn")?.optJSONArray("parts")
             if (parts != null) {
+                var hasAudio = false
                 for (i in 0 until parts.length()) {
                     val inline = parts.getJSONObject(i).optJSONObject("inlineData") ?: continue
                     val mime = inline.optString("mimeType")
                     val b64 = inline.optString("data")
                     if (mime.contains("pcm", ignoreCase = true) && b64.isNotEmpty()) {
+                        hasAudio = true
+                        noReplyJob?.cancel()
                         gotAnyServerOutput = true
+                        if (!turnVoiceChecked && prefs.voiceMatchEnabled && voiceMatch.isEnrolled()) {
+                            verifyTurnSpeakerIfNeeded("voice reply")
+                        }
+                        if (turnBlocked) {
+                            flushAudioPlayback()
+                            continue
+                        }
                         onVisualState(JarvisVisualState.SPEAKING)
                         val now = System.currentTimeMillis()
                         if (now - lastRxHintMs > 900L && transcriptBufferAgent.isEmpty()) {
                             lastRxHintMs = now
-                            onStatusHint("Speaking (Live) — media volume check karein")
+                            onStatusHint("Speaking (Live)...")
                         }
                         val pcm = Base64.decode(b64, Base64.DEFAULT)
                         writePcmOut(pcm)
                     }
                 }
+                if (hasAudio && turnBlocked) {
+                    onVisualState(JarvisVisualState.COMMAND_LISTEN)
+                }
             }
 
             if (sc.optBoolean("turnComplete", false) || sc.optBoolean("generationComplete", false)) {
+                noReplyJob?.cancel()
                 val uText = transcriptBufferUser.toString().trim()
                 val aText = transcriptBufferAgent.toString().trim()
                 transcriptBufferUser.clear()
                 transcriptBufferAgent.clear()
                 if (uText.isNotEmpty()) onTranscript(true, uText)
-                if (aText.isNotEmpty()) onTranscript(false, aText)
+                if (aText.isNotEmpty() && !turnBlocked) onTranscript(false, aText)
+                turnVoiceChecked = false
+                turnBlocked = false
                 if (active) {
                     onVisualState(JarvisVisualState.COMMAND_LISTEN)
                     onStatusHint("LIVE READY — bolen Boss!")
                 }
             }
         }
+    }
+
+    /**
+     * Checks the rolling PCM buffer once per Live turn across ALL voice interactions
+     * (both normal chat replies AND tool calls!). Returns true if speaker is BLOCKED.
+     */
+    private fun verifyTurnSpeakerIfNeeded(contextLabel: String): Boolean {
+        if (!prefs.voiceMatchEnabled || !voiceMatch.isEnrolled()) return false
+        if (turnVoiceChecked) return turnBlocked
+        turnVoiceChecked = true
+        val pcmSnap = snapshotRecentPcm()
+        val vr = voiceMatch.verify(pcmSnap, prefs.voiceMatchStrict)
+        if (vr.hasVoice && !vr.matched) {
+            turnBlocked = true
+            flushAudioPlayback()
+            JarvisSoundFx.playRejectChime(prefs.jarvisSfxEnabled)
+            val blockMsg = "${vr.reason} — $contextLabel blocked!"
+            onStatusHint(blockMsg)
+            onVoiceBlocked(blockMsg)
+            return true
+        }
+        return false
     }
 
     fun sendTextTurn(text: String) {
@@ -500,14 +672,28 @@ class GeminiLiveClient(
                         val level = (sqrt(sumSq / samples.coerceAtLeast(1)) * 5.0).toFloat().coerceIn(0f, 1f)
                         _audioLevel.value = level
 
-                        if (level < 0.015f) {
+                        if (level > 0.08f) {
+                            if (!userWasSpeaking) {
+                                userWasSpeaking = true
+                                noReplyJob?.cancel()
+                            }
+                            quietChunks = 0
+                        } else if (level < 0.02f) {
                             quietChunks++
+                            if (userWasSpeaking && quietChunks == 7) {
+                                userWasSpeaking = false
+                                noReplyJob?.cancel()
+                                noReplyJob = scope.launch {
+                                    delay(3000L)
+                                    if (active && !userWasSpeaking && _audioLevel.value < 0.04f) {
+                                        onStatusHint("Sun nahi paya? Dobara bolein Boss!")
+                                    }
+                                }
+                            }
                             if (!warnedQuiet && quietChunks > 40 && !gotAnyServerOutput) {
                                 warnedQuiet = true
                                 onStatusHint("Mic quiet — thoda tez bolein ya mic check karein")
                             }
-                        } else {
-                            quietChunks = 0
                         }
 
                         val chunk = if (n == pcmBuf.size) pcmBuf else pcmBuf.copyOf(n)
@@ -624,6 +810,12 @@ class GeminiLiveClient(
         userRequestedStop = true
         setupTimeoutJob?.cancel()
         setupTimeoutJob = null
+        prewarmExpireJob?.cancel()
+        prewarmExpireJob = null
+        noReplyJob?.cancel()
+        noReplyJob = null
+        prewarmOnly = false
+        prewarmed = false
         val ws = webSocket
         webSocket = null
         runCatching { ws?.close(1000, "user_stop") }
@@ -633,7 +825,16 @@ class GeminiLiveClient(
     private fun finishInternal(fallbackReason: String? = null) {
         setupTimeoutJob?.cancel()
         setupTimeoutJob = null
+        prewarmExpireJob?.cancel()
+        prewarmExpireJob = null
+        noReplyJob?.cancel()
+        noReplyJob = null
         pendingInitialPrompt = null
+        prewarmOnly = false
+        prewarmed = false
+        turnVoiceChecked = false
+        turnBlocked = false
+        userWasSpeaking = false
         val wasActive = active || audioTrack != null || micRecord != null
         active = false
         setupReady = false

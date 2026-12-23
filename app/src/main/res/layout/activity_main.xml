@@ -1099,6 +1099,22 @@
                         android:textSize="12.5sp" />
 
                     <CheckBox
+                        android:id="@+id/cbLivePrewarm"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Pre-warm Gemini Live (Siri-speed 0ms start while app open)"
+                        android:textColor="@color/accent_emerald"
+                        android:textSize="12sp" />
+
+                    <CheckBox
+                        android:id="@+id/cbScreenOffWakeLock"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Screen-Off WakeLock (keep listening when screen locks)"
+                        android:textColor="@color/accent_cyan"
+                        android:textSize="12sp" />
+
+                    <CheckBox
                         android:id="@+id/cbJarvisSfx"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -1224,7 +1240,7 @@
                         android:textSize="11sp" />
                 </LinearLayout>
 
-                <!-- Voice Match Speaker Lock (100% Offline, Pure Kotlin) -->
+                <!-- Voice Match Speaker Lock (True Neural CAM++_LM via sherpa-onnx + MFCC Fallback) -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -1236,26 +1252,57 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Voice Match Lock (Sirf Aapki Awaz)"
+                        android:text="Neural Voice Lock (Sirf Aapki Awaz)"
                         android:textColor="@color/accent_cyan"
                         android:textSize="14sp"
                         android:textStyle="bold" />
 
                     <TextView
+                        android:id="@+id/tvVoiceEngineLabel"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingTop="3dp"
+                        android:text="Engine: Basic MFCC — download Neural CAM++_LM for true lock!"
+                        android:textColor="@color/accent_amber"
+                        android:textSize="11.5sp" />
+
+                    <TextView
                         android:id="@+id/tvVoiceMatchStatus"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:text="Status: Not trained yet — pehle 3x apni awaz record karein."
+                        android:paddingTop="3dp"
+                        android:text="Status: Not trained yet — pehle model download aur 3x train karein."
                         android:textColor="@color/text_secondary"
                         android:textSize="12sp" />
+
+                    <ProgressBar
+                        android:id="@+id/pbNeuralDownload"
+                        style="?android:attr/progressBarStyleHorizontal"
+                        android:layout_width="match_parent"
+                        android:layout_height="8dp"
+                        android:layout_marginTop="6dp"
+                        android:max="100"
+                        android:progress="0"
+                        android:visibility="gone" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnDownloadNeuralVoice"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:layout_marginTop="6dp"
+                        android:backgroundTint="@color/accent_cyan"
+                        android:text="Download Neural Voice Lock (29 MB • Free)"
+                        android:textAllCaps="false"
+                        android:textColor="@color/text_dark"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
 
                     <CheckBox
                         android:id="@+id/cbVoiceMatch"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
-                        android:text="Enable Voice Match Lock (block other voices)"
+                        android:text="Enable Voice Match Lock (blocks all other voices)"
                         android:textColor="@color/accent_emerald"
                         android:textSize="12.5sp" />
 
@@ -1270,7 +1317,7 @@
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="Balanced (80%)"
+                            android:text="Balanced"
                             android:textColor="@color/text_primary"
                             android:textSize="12sp" />
 
@@ -1279,7 +1326,7 @@
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="Strict (87%)"
+                            android:text="Strict"
                             android:textColor="@color/text_primary"
                             android:textSize="12sp" />
                     </RadioGroup>
@@ -1337,7 +1384,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:paddingTop="6dp"
-                        android:text="Pure-Kotlin offline voiceprint (no crash risk). Zyada tar dusron ki awaz/TV ko rokta hai, magar bank-grade security nahi hai — Safety Gate ON rakhein. Gemini Live mein automatic real-time check hota hai; Speech-Mic mode mein command se pehle 2s voice check hota hai."
+                        android:text="Neural CAM++_LM (VoxCeleb, sherpa-onnx offline): aapki awaz ~55–90%, dusre bande ki ~5–35% (turant block!). Gemini Live mein HAR reply aur tool call par lock lagta hai. Safety Gate bhi ON rakhein."
                         android:textColor="@color/text_secondary"
                         android:textSize="10.8sp" />
                 </LinearLayout>

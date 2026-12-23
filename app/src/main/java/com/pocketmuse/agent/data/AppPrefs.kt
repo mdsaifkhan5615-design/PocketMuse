@@ -161,9 +161,32 @@ class AppPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_VOICE_MATCH_ENABLED, false)
         set(value) = prefs.edit().putBoolean(KEY_VOICE_MATCH_ENABLED, value).apply()
 
+    var voiceMatchStrict: Boolean
+        get() = prefs.getBoolean(KEY_VOICE_MATCH_STRICT, false)
+        set(value) = prefs.edit().putBoolean(KEY_VOICE_MATCH_STRICT, value).apply()
+
     var voiceMatchThreshold: Float
         get() = prefs.getFloat(KEY_VOICE_MATCH_THRESHOLD, 0.80f)
-        set(value) = prefs.edit().putFloat(KEY_VOICE_MATCH_THRESHOLD, value.coerceIn(0.65f, 0.95f)).apply()
+        set(value) = prefs.edit().putFloat(KEY_VOICE_MATCH_THRESHOLD, value.coerceIn(0.35f, 0.95f)).apply()
+
+    // Synchronous commit flag: detects native SIGABRT/exit(-1) inside sherpa-onnx speaker extractor
+    var speakerModelInitInProgress: Boolean
+        get() = prefs.getBoolean(KEY_SPEAKER_INIT_GUARD, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_SPEAKER_INIT_GUARD, value).commit()
+        }
+
+    var speakerModelDisabledReason: String
+        get() = prefs.getString(KEY_SPEAKER_DISABLED_REASON, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_SPEAKER_DISABLED_REASON, value).apply()
+
+    var liveAutoPrewarm: Boolean
+        get() = prefs.getBoolean(KEY_LIVE_AUTO_PREWARM, true)
+        set(value) = prefs.edit().putBoolean(KEY_LIVE_AUTO_PREWARM, value).apply()
+
+    var screenOffWakeLock: Boolean
+        get() = prefs.getBoolean(KEY_SCREEN_OFF_WAKELOCK, true)
+        set(value) = prefs.edit().putBoolean(KEY_SCREEN_OFF_WAKELOCK, value).apply()
 
     var directReplyInApp: Boolean
         get() = prefs.getBoolean(KEY_DIRECT_REPLY_IN_APP, true)
@@ -336,7 +359,12 @@ class AppPrefs(context: Context) {
         private const val KEY_OVERLAY_ORB = "overlay_orb_enabled"
         private const val KEY_SELF_IMPROVE = "self_improve_enabled"
         private const val KEY_VOICE_MATCH_ENABLED = "voice_match_enabled"
+        private const val KEY_VOICE_MATCH_STRICT = "voice_match_strict"
         private const val KEY_VOICE_MATCH_THRESHOLD = "voice_match_threshold"
+        private const val KEY_SPEAKER_INIT_GUARD = "speaker_model_init_guard"
+        private const val KEY_SPEAKER_DISABLED_REASON = "speaker_model_disabled_reason"
+        private const val KEY_LIVE_AUTO_PREWARM = "live_auto_prewarm"
+        private const val KEY_SCREEN_OFF_WAKELOCK = "screen_off_wakelock"
         private const val KEY_DIRECT_REPLY_IN_APP = "direct_reply_in_app"
         private const val KEY_USER_CITY = "user_city"
         private const val KEY_NEWS_REGION = "news_region"

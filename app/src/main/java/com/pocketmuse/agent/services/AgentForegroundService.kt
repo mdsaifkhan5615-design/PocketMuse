@@ -23,6 +23,28 @@ import com.pocketmuse.agent.ui.MainActivity
 class AgentForegroundService : Service() {
 
     private var batteryAlertSent = false
+    private var wakeLock: android.os.PowerManager.WakeLock? = null
+
+    private fun updateWakeLock(hold: Boolean) {
+        if (hold) {
+            if (wakeLock?.isHeld == true) return
+            runCatching {
+                val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+                wakeLock = pm.newWakeLock(
+                    android.os.PowerManager.PARTIAL_WAKE_LOCK,
+                    "PocketMuse::JarvisWakeLock"
+                ).apply {
+                    setReferenceCounted(false)
+                    acquire(4 * 60 * 60 * 1000L) // Safe 4h lease, renewed on service restart
+                }
+            }
+        } else {
+            runCatching {
+                if (wakeLock?.isHeld == true) wakeLock?.release()
+            }
+            wakeLock = null
+        }
+    }
 
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -56,6 +78,7 @@ class AgentForegroundService : Service() {
         val app = application as PocketMuseApp
         if (intent?.action == ACTION_STOP) {
             isRunning = false
+            updateWakeLock(false)
             app.agentEngine.wakeEngine.stop()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -84,6 +107,8 @@ class AgentForegroundService : Service() {
             startForeground(NOTIF_ID_SERVICE, notif)
         }
 
+        updateWakeLock(useMic && app.prefs.screenOffWakeLock)
+
         if (useMic && !app.agentEngine.wakeEngine.isRunning()) {
             runCatching { app.agentEngine.wakeEngine.start() }
         } else if (!app.prefs.wakeWordEnabled) {
@@ -95,6 +120,7 @@ class AgentForegroundService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         isRunning = false
+        updateWakeLock(false)
         (application as? PocketMuseApp)?.agentEngine?.wakeEngine?.stop()
         runCatching { unregisterReceiver(batteryReceiver) }
     }
@@ -144,8 +170,9 @@ class AgentForegroundService : Service() {
         )
 
         val app = application as PocketMuseApp
-        val wakeTag = if (wakeActive) "WAKE: ARMED" else "WAKE: STANDBY"
-        val statusText = "$wakeTag • ${app.prefs.brainMode.shortTag} • Apps: ${if (AgentAccessibilityService.isConnected()) "ON" else "OFF"}"
+        val wakeTag = if (wakeActive) "WAKE: ON" else "WAKE: STANDBY"
+        val lockTag = if (app.prefs.voiceMatchEnabled && app.agentEngine.voiceMatch.isEnrolled()) "LOCK: ON" else "LOCK: OFF"
+        val statusText = "$wakeTag • $lockTag • Apps: ${if (AgentAccessibilityService.isConnected()) "ON" else "OFF"}"
 
         return NotificationCompat.Builder(this, CHANNEL_BG)
             .setSmallIcon(R.drawable.ic_muse_notif)

@@ -33,6 +33,7 @@ class WakeWordEngine(
     private val prefs: AppPrefs,
     private val onCommandCaptured: (String) -> Unit,
     private val onWakePromptNeeded: () -> Unit,
+    private val onUnclearSpeech: () -> Unit = {},
     private val onBargeIn: () -> Unit = {},
     private val onVisualState: (JarvisVisualState) -> Unit
 ) {
@@ -343,10 +344,10 @@ class WakeWordEngine(
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-                // Give enough room for natural Roman Urdu + English speech without premature cutoff!
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1600L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 400L)
+                // Siri-speed silence cutoff: respond ~0.6s after user stops talking instead of waiting 1.6s!
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 600L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 450L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 300L)
                 val lang = if (forceDefaultLangFallback) "en-US" else prefs.voiceLangTag
                 if (lang.isNotBlank()) putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
                 else putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
@@ -446,11 +447,13 @@ class WakeWordEngine(
             if (errLabel.isNotEmpty()) _statusHint.value = errLabel
 
             if (awaitingCommand) {
-                if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                    _statusHint.value = "Kuch sunai nahi diya — Talk dabaa kar bolen"
-                }
                 awaitingCommand = false
                 mainHandler.removeCallbacks(commandTimeoutRunnable)
+                if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                    _statusHint.value = "Saaf samajh nahi aaya — dobara bolein Boss!"
+                    onUnclearSpeech()
+                    return
+                }
                 if (usingSherpa && running) {
                     resumeSherpaMic()
                     onVisualState(JarvisVisualState.WAKE_ARMED)
