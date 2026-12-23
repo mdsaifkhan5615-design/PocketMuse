@@ -100,8 +100,8 @@ class GeminiLiveClient(
         initAudioTrack()
 
         webSocket = wsClient.newWebSocket(req, object : WebSocketListener() {
-            override fun onOpen(ws: WebSocket, response: Response) {
-                sendSetup(ws)
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                sendSetup(webSocket)
                 if (!initialTextPrompt.isNullOrBlank()) {
                     scope.launch {
                         kotlinx.coroutines.delay(350)
@@ -110,19 +110,19 @@ class GeminiLiveClient(
                 }
             }
 
-            override fun onMessage(ws: WebSocket, text: String) {
-                handleServerJson(ws, text)
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                handleServerJson(webSocket, text)
             }
 
-            override fun onClosing(ws: WebSocket, code: Int, reason: String) {
-                ws.close(1000, null)
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
             }
 
-            override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 finishInternal()
             }
 
-            override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 finishInternal()
             }
         })

@@ -2,6 +2,7 @@ package com.pocketmuse.agent
 
 import android.app.Application
 import com.pocketmuse.agent.core.AgentEngine
+import com.pocketmuse.agent.core.CrashGuard
 import com.pocketmuse.agent.core.TaskScheduler
 import com.pocketmuse.agent.data.AppPrefs
 import com.pocketmuse.agent.data.MemoryStore
@@ -20,11 +21,12 @@ class PocketMuseApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        CrashGuard.install(this)
         prefs = AppPrefs(this)
         memoryStore = MemoryStore(this)
         taskScheduler = TaskScheduler(this)
         agentEngine = AgentEngine(this, prefs, memoryStore, taskScheduler)
-        AgentForegroundService.ensureChannels(this)
-        taskScheduler.rescheduleAll(memoryStore)
+        runCatching { AgentForegroundService.ensureChannels(this) }
+        runCatching { taskScheduler.rescheduleAll(memoryStore) }
     }
 }

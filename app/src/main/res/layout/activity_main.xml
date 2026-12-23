@@ -1052,9 +1052,9 @@
                         android:id="@+id/cbSherpaKws"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="Sherpa-ONNX Offline KWS + Silero VAD (Zero Beep, &lt;100ms)"
+                        android:text="Sherpa-ONNX Offline KWS (Beta • Optional, Safe Mode OFF by default)"
                         android:textColor="@color/accent_emerald"
-                        android:textSize="12.5sp" />
+                        android:textSize="12sp" />
 
                     <CheckBox
                         android:id="@+id/cbUseGeminiLive"

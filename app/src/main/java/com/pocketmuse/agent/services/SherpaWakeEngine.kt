@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.KeywordSpotter
@@ -16,17 +17,26 @@ import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
 import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
+import com.pocketmuse.agent.data.AppPrefs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
+import java.io.FileOutputStream
 import kotlin.math.sqrt
 
 /**
- * True offline, zero-beep, low-CPU wake-word engine powered by Sherpa-ONNX 2.0.4
- * Zipformer KWS (3.3M int8) + Silero VAD v5.
- * Listens for "Jarvis" / "Hey Jarvis" / "Okay Jarvis" / "Hello Jarvis" locally in <100ms.
+ * True offline, zero-beep wake-word engine powered by Sherpa-ONNX 2.0.4
+ * Zipformer KWS (3.3M int8) + optional Silero VAD v5.
+ *
+ * v2.0.1 Hardening:
+ * - Copies assets to filesDir/sherpa_kws/ and uses standard file paths (safer on Android 16 OEM ROMs)
+ * - Uses synchronous SharedPreferences crash-guard flag so any native SIGABRT/exit(-1)
+ *   auto-disables Sherpa-ONNX on next launch instead of boot-loop crashing the app!
+ * - Always runs model loading off the Main Thread.
  */
 class SherpaWakeEngine(
     private val context: Context,
+    private val prefs: AppPrefs,
     private val onWakeDetected: (keyword: String) -> Unit,
     private val onBargeIn: () -> Unit
 ) {
@@ -58,7 +68,7 @@ class SherpaWakeEngine(
     private val _audioLevel = MutableStateFlow(0f)
     val audioLevel = _audioLevel.asStateFlow()
 
-    private val _statusText = MutableStateFlow("Initializing...")
+    private val _statusText = MutableStateFlow("Off (Safe mode)")
     val statusText = _statusText.asStateFlow()
 
     fun isRunning(): Boolean = running
@@ -81,14 +91,21 @@ class SherpaWakeEngine(
     @Synchronized
     fun start(): Boolean {
         if (running) return true
+
+        // If previous run died natively inside Sherpa-ONNX, auto-disable to stop crash loop!
+        if (prefs.sherpaInitInProgress) {
+            prefs.sherpaInitInProgress = false
+            prefs.useSherpaKws = false
+            prefs.sherpaDisabledReason = "Sherpa-ONNX natively closed on previous launch — switched to Safe Mic mode."
+            _statusText.value = prefs.sherpaDisabledReason
+            Log.w(TAG, prefs.sherpaDisabledReason)
+            return false
+        }
+
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
         ) {
             _statusText.value = "Mic permission missing"
-            return false
-        }
-
-        if (!ensureModelsLoaded()) {
             return false
         }
 
@@ -103,19 +120,27 @@ class SherpaWakeEngine(
         }
         val bufSize = (minBuf * 2).coerceAtLeast(SAMPLE_RATE)
 
-        val record = createAudioRecord(bufSize) ?: run {
-            _statusText.value = "Mic busy"
-            return false
-        }
-
-        audioRecord = record
         running = true
-        workerThread = Thread({ runLoop(record) }, "sherpa-kws-loop").apply {
+        _statusText.value = "Loading offline KWS..."
+        workerThread = Thread({
+            if (!ensureModelsLoaded()) {
+                running = false
+                return@Thread
+            }
+            val record = createAudioRecord(bufSize)
+            if (record == null) {
+                _statusText.value = "Mic busy"
+                running = false
+                return@Thread
+            }
+            audioRecord = record
+            _statusText.value = "Sherpa-ONNX KWS armed (zero beep)"
+            runLoop(record)
+        }, "sherpa-kws-loop").apply {
             isDaemon = true
-            priority = Thread.MAX_PRIORITY - 1
+            priority = Thread.NORM_PRIORITY + 1
             start()
         }
-        _statusText.value = "Sherpa-ONNX KWS armed (zero beep)"
         return true
     }
 
@@ -140,34 +165,61 @@ class SherpaWakeEngine(
         return null
     }
 
+    private fun copyAssetIfNeeded(assetPath: String, outFile: File): File {
+        if (outFile.exists() && outFile.length() > 100L) return outFile
+        outFile.parentFile?.mkdirs()
+        val tmp = File(outFile.parentFile, "${outFile.name}.tmp")
+        context.assets.open(assetPath).use { input ->
+            FileOutputStream(tmp).use { output ->
+                input.copyTo(output)
+                output.flush()
+            }
+        }
+        if (outFile.exists()) outFile.delete()
+        tmp.renameTo(outFile)
+        return outFile
+    }
+
     private fun ensureModelsLoaded(): Boolean {
         if (spotter != null) return true
+        // Synchronous disk commit BEFORE entering JNI native code
+        prefs.sherpaInitInProgress = true
         return try {
+            val baseDir = File(context.filesDir, "sherpa_kws").apply { mkdirs() }
+            val enc = copyAssetIfNeeded("kws/encoder.int8.onnx", File(baseDir, "encoder.int8.onnx"))
+            val dec = copyAssetIfNeeded("kws/decoder.onnx", File(baseDir, "decoder.onnx"))
+            val join = copyAssetIfNeeded("kws/joiner.int8.onnx", File(baseDir, "joiner.int8.onnx"))
+            val toks = copyAssetIfNeeded("kws/tokens.txt", File(baseDir, "tokens.txt"))
+            val kw = copyAssetIfNeeded("kws/keywords.txt", File(baseDir, "keywords.txt"))
+
             val kwsCfg = KeywordSpotterConfig(
                 featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80, dither = 0f),
                 modelConfig = OnlineModelConfig(
                     transducer = OnlineTransducerModelConfig(
-                        encoder = "kws/encoder.int8.onnx",
-                        decoder = "kws/decoder.onnx",
-                        joiner = "kws/joiner.int8.onnx"
+                        encoder = enc.absolutePath,
+                        decoder = dec.absolutePath,
+                        joiner = join.absolutePath
                     ),
-                    tokens = "kws/tokens.txt",
+                    tokens = toks.absolutePath,
                     numThreads = 2,
                     debug = false,
                     provider = "cpu"
                 ),
                 maxActivePaths = 4,
-                keywordsFile = "kws/keywords.txt",
+                keywordsFile = kw.absolutePath,
                 keywordsScore = 1.5f,
                 keywordsThreshold = 0.25f,
                 numTrailingBlanks = 2
             )
-            spotter = KeywordSpotter(context.assets, kwsCfg)
+            // assetManager = null -> uses standard filesystem paths!
+            spotter = KeywordSpotter(null, kwsCfg)
 
+            // Load Silero VAD v5 cleanly (optional enhancement for barge-in)
             runCatching {
+                val vadFile = copyAssetIfNeeded("vad/silero_vad_v5.onnx", File(baseDir, "silero_vad_v5.onnx"))
                 val vadCfg = VadModelConfig(
                     sileroVadModelConfig = SileroVadModelConfig(
-                        model = "vad/silero_vad_v5.onnx",
+                        model = vadFile.absolutePath,
                         threshold = 0.55f,
                         minSilenceDuration = 0.45f,
                         minSpeechDuration = 0.20f,
@@ -179,18 +231,25 @@ class SherpaWakeEngine(
                     provider = "cpu",
                     debug = false
                 )
-                vad = Vad(context.assets, vadCfg)
+                vad = Vad(null, vadCfg)
             }
+
+            prefs.sherpaInitInProgress = false
+            prefs.sherpaDisabledReason = ""
             true
         } catch (t: Throwable) {
-            _statusText.value = "KWS load failed: ${t.message}"
+            prefs.sherpaInitInProgress = false
+            prefs.useSherpaKws = false
+            prefs.sherpaDisabledReason = "KWS load failed: ${t.message}"
+            _statusText.value = prefs.sherpaDisabledReason
+            Log.e(TAG, "Sherpa-ONNX failed to initialize", t)
             false
         }
     }
 
     private fun runLoop(record: AudioRecord) {
         val kws = spotter ?: return
-        val stream = kws.createStream()
+        val stream = runCatching { kws.createStream() }.getOrNull() ?: return
         val shortBuf = ShortArray(CHUNK_SAMPLES)
         val floatBuf = FloatArray(CHUNK_SAMPLES)
 
@@ -218,7 +277,6 @@ class SherpaWakeEngine(
 
                 val samples = if (read == floatBuf.size) floatBuf else floatBuf.copyOf(read)
 
-                // Always feed KWS so "Jarvis" works even mid-speech for instant barge-in!
                 stream.acceptWaveform(samples, SAMPLE_RATE)
                 while (kws.isReady(stream)) {
                     kws.decode(stream)
@@ -238,13 +296,12 @@ class SherpaWakeEngine(
                     continue
                 }
 
-                // Secondary barge-in check while speaking (loud direct voice interrupts Jarvis)
                 if (speechPlaying && rms > 0.14f) {
                     val vadHit = vad?.let { v ->
                         runCatching {
                             v.acceptWaveform(samples)
                             val detected = v.isSpeechDetected()
-                            if (v.empty().not()) v.clear()
+                            if (!v.empty()) v.clear()
                             detected
                         }.getOrDefault(false)
                     } ?: true
@@ -264,8 +321,8 @@ class SherpaWakeEngine(
                     bargeInFrames = 0
                 }
             }
-        } catch (_: Throwable) {
-            // Stop gracefully
+        } catch (t: Throwable) {
+            Log.e(TAG, "Sherpa loop stopped", t)
         } finally {
             runCatching { stream.release() }
             runCatching {
@@ -303,7 +360,8 @@ class SherpaWakeEngine(
     }
 
     companion object {
+        private const val TAG = "SherpaWakeEngine"
         const val SAMPLE_RATE = 16000
-        const val CHUNK_SAMPLES = 512 // 32ms per frame — ideal for Silero VAD v5
+        const val CHUNK_SAMPLES = 512
     }
 }

@@ -153,6 +153,24 @@ class MainActivity : AppCompatActivity() {
         refreshTasksAndNotes()
         refreshSetupStatus()
         updateHeaderPill()
+
+        // If previous run crashed, show exact stack trace so we can diagnose immediately
+        val lastCrash = com.pocketmuse.agent.core.CrashGuard.consumeLastCrash(this)
+        if (lastCrash != null) {
+            androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle("Previous Crash Report")
+                .setMessage(lastCrash.take(1500))
+                .setPositiveButton("Copy") { _, _ ->
+                    val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("crash", lastCrash))
+                    Toast.makeText(this, "Crash log copied!", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("Close", null)
+                .show()
+        } else if (app.prefs.sherpaDisabledReason.isNotBlank()) {
+            Toast.makeText(this, app.prefs.sherpaDisabledReason, Toast.LENGTH_LONG).show()
+            app.prefs.sherpaDisabledReason = ""
+        }
     }
 
     private fun startJarvisServiceIfAllowed() {

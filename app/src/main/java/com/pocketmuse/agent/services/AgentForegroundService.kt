@@ -85,9 +85,9 @@ class AgentForegroundService : Service() {
         }
 
         if (useMic && !app.agentEngine.wakeEngine.isRunning()) {
-            app.agentEngine.wakeEngine.start()
+            runCatching { app.agentEngine.wakeEngine.start() }
         } else if (!app.prefs.wakeWordEnabled) {
-            app.agentEngine.wakeEngine.stop()
+            runCatching { app.agentEngine.wakeEngine.stop() }
         }
         return START_STICKY
     }

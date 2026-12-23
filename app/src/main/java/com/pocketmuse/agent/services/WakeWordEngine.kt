@@ -65,6 +65,7 @@ class WakeWordEngine(
 
     val sherpaEngine = SherpaWakeEngine(
         context = context,
+        prefs = prefs,
         onWakeDetected = {
             if (!running || pausedForLive) return@SherpaWakeEngine
             mainHandler.post {
@@ -124,17 +125,22 @@ class WakeWordEngine(
         awaitingCommand = false
         consecutiveErrors = 0
 
-        if (prefs.useSherpaKws && sherpaEngine.isAvailable()) {
-            val started = sherpaEngine.start()
+        if (prefs.useSherpaKws && !prefs.sherpaInitInProgress && sherpaEngine.isAvailable()) {
+            val started = runCatching { sherpaEngine.start() }.getOrDefault(false)
             if (started) {
                 usingSherpa = true
                 sherpaEngine.setPausedForExternalMic(false)
                 mainHandler.post { onVisualState(JarvisVisualState.WAKE_ARMED) }
                 return true
             }
+        } else if (prefs.sherpaInitInProgress) {
+            // Previous run died natively inside Sherpa-ONNX — auto-disable permanently
+            prefs.sherpaInitInProgress = false
+            prefs.useSherpaKws = false
+            prefs.sherpaDisabledReason = "Sherpa-ONNX auto-disabled after crash — using Safe Voice Mode."
         }
 
-        // Fallback to SpeechRecognizer loop
+        // Safe SpeechRecognizer wake loop (zero native crash risk!)
         usingSherpa = false
         if (!SpeechRecognizer.isRecognitionAvailable(context)) return false
         mainHandler.post {

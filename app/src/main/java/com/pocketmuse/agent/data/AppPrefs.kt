@@ -126,8 +126,19 @@ class AppPrefs(context: Context) {
         set(value) = prefs.edit().putString(KEY_GEMINI_TTS_VOICE, value.trim().ifEmpty { "Puck" }).apply()
 
     var useSherpaKws: Boolean
-        get() = prefs.getBoolean(KEY_USE_SHERPA_KWS, true)
+        get() = prefs.getBoolean(KEY_USE_SHERPA_KWS, false)
         set(value) = prefs.edit().putBoolean(KEY_USE_SHERPA_KWS, value).apply()
+
+    // Synchronous commit flag: detects native SIGABRT/exit(-1) inside Sherpa-ONNX
+    var sherpaInitInProgress: Boolean
+        get() = prefs.getBoolean(KEY_SHERPA_INIT_GUARD, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_SHERPA_INIT_GUARD, value).commit()
+        }
+
+    var sherpaDisabledReason: String
+        get() = prefs.getString(KEY_SHERPA_DISABLED_REASON, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_SHERPA_DISABLED_REASON, value).apply()
 
     var voiceConfirmEnabled: Boolean
         get() = prefs.getBoolean(KEY_VOICE_CONFIRM, true)
@@ -304,7 +315,9 @@ class AppPrefs(context: Context) {
         private const val KEY_GEMINI_LIVE_MODEL = "gemini_live_model"
         private const val KEY_GEMINI_TTS_MODEL = "gemini_tts_model"
         private const val KEY_GEMINI_TTS_VOICE = "gemini_tts_voice"
-        private const val KEY_USE_SHERPA_KWS = "use_sherpa_kws"
+        private const val KEY_USE_SHERPA_KWS = "use_sherpa_kws_v2"
+        private const val KEY_SHERPA_INIT_GUARD = "sherpa_init_guard"
+        private const val KEY_SHERPA_DISABLED_REASON = "sherpa_disabled_reason"
         private const val KEY_VOICE_CONFIRM = "voice_confirm_enabled"
         private const val KEY_SPEAKER_CALLS = "speakerphone_calls"
         private const val KEY_OVERLAY_ORB = "overlay_orb_enabled"
