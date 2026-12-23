@@ -19,6 +19,7 @@
 
     <!-- Phone actions & voice -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.SEND_SMS" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
@@ -110,6 +111,12 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-controlled personal AI agent background task monitor and quick command runner" />
         </service>
+
+        <!-- Floating Draggable Overlay Orb (works over Antigravity and all apps) -->
+        <service
+            android:name=".services.FloatingOrbService"
+            android:enabled="true"
+            android:exported="false" />
 
         <!-- Safety Approval / Notification Actions Receiver -->
         <receiver

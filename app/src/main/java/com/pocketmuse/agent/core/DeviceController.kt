@@ -18,6 +18,7 @@ import android.provider.Settings
 import android.telephony.SmsManager
 import androidx.core.content.ContextCompat
 import com.pocketmuse.agent.data.AgentAction
+import com.pocketmuse.agent.data.AppPrefs
 import com.pocketmuse.agent.data.MemoryStore
 import com.pocketmuse.agent.data.ScheduledTask
 import com.pocketmuse.agent.services.AgentAccessibilityService
@@ -29,8 +30,10 @@ import java.util.UUID
 
 class DeviceController(
     private val context: Context,
+    private val prefs: AppPrefs,
     private val memoryStore: MemoryStore,
-    private val taskScheduler: TaskScheduler
+    private val taskScheduler: TaskScheduler,
+    private val liveData: LiveDataTools
 ) {
 
     fun listInstalledApps(): List<Pair<String, String>> {
@@ -48,18 +51,23 @@ class DeviceController(
         }.getOrDefault(emptyList())
     }
 
-    fun execute(action: AgentAction): String {
+    suspend fun execute(action: AgentAction): String {
         val p = action.params
         return when (action.type) {
             "open_app" -> openApp(p.optString("app_name"))
+            "antigravity_prompt" -> runAntigravityPrompt(p.optString("prompt"))
+            "get_time_date" -> liveData.getCurrentTimeAndDate(p.optString("mode", "both"))
+            "get_weather" -> liveData.getWeather(p.optString("city"), p.optBoolean("rain_focus", false))
+            "get_news" -> liveData.getTopNews(p.optString("topic"))
+            "save_alias" -> saveAlias(p.optString("alias"), p.optString("target"))
             "open_url" -> openUrl(p.optString("url"))
             "open_settings" -> openSettings(p.optString("section", "main"))
             "flashlight" -> setFlashlight(p.optBoolean("enabled", true))
             "volume" -> handleVolume(p.optString("mode", "status"))
-            "set_alarm" -> setAlarm(p.optInt("hour", 7), p.optInt("minute", 0), p.optString("message", "PocketMuse Alarm"))
-            "set_timer" -> setTimer(p.optInt("seconds", 60), p.optString("message", "PocketMuse Timer"))
-            "call" -> placeCall(p.optString("target"))
-            "send_sms" -> sendSms(p.optString("number"), p.optString("message"))
+            "set_alarm" -> setAlarm(p.optInt("hour", 7), p.optInt("minute", 0), p.optString("message", "Jarvis Alarm"))
+            "set_timer" -> setTimer(p.optInt("seconds", 60), p.optString("message", "Jarvis Timer"))
+            "call" -> placeCall(p.optString("target"), p.optBoolean("speaker", prefs.speakerphoneCalls))
+            "send_sms" -> sendSms(memoryStore.resolveAlias(p.optString("number")), p.optString("message"))
             "device_status" -> getDeviceStatus()
             "save_note" -> {
                 val c = p.optString("content").trim()
@@ -122,6 +130,33 @@ class DeviceController(
         }
     }
 
+    private fun saveAlias(alias: String, target: String): String {
+        val a = alias.trim()
+        val t = target.trim()
+        if (a.isEmpty() || t.isEmpty()) return "Alias aur target number/naam dono batayein."
+        memoryStore.saveAlias(a, t)
+        return "Seekh liya Boss! Ab \"$a\" ka matlab \"$t\" yaad rahega."
+    }
+
+    private suspend fun runAntigravityPrompt(prompt: String): String {
+        val openRes = openApp("Antigravity")
+        if (openRes.contains("nahi mili")) return openRes
+        val clean = prompt.trim()
+        if (clean.isEmpty()) return openRes
+        val svc = AgentAccessibilityService.instance
+            ?: return "$openRes Prompt type karne ke liye Accessibility Service ON karein."
+        kotlinx.coroutines.delay(1400L)
+        val typed = svc.typeText(clean)
+        return if (typed) {
+            kotlinx.coroutines.delay(350L)
+            val sent = svc.tapByText("Send") || svc.tapByText("Submit") || svc.tapByText("Go")
+            if (sent) "Antigravity khol kar prompt bhej diya: \"$clean\""
+            else "Antigravity mein prompt likh diya: \"$clean\""
+        } else {
+            "Antigravity khol diya — input box tap karke bol dein \"type $clean\"."
+        }
+    }
+
     private fun openApp(rawName: String): String {
         val query = rawName.trim().lowercase(Locale.ROOT)
         if (query.isEmpty()) return "App ka naam batayein."
@@ -147,7 +182,9 @@ class DeviceController(
             "phone" to "phone",
             "dialer" to "phone",
             "contacts" to "contacts",
-            "files" to "files"
+            "files" to "files",
+            "anti gravity" to "antigravity",
+            "agy" to "antigravity"
         )
         val normalized = aliases[query] ?: query
         val apps = listInstalledApps()
@@ -268,13 +305,14 @@ class DeviceController(
         }.getOrElse { "Timer set error: ${it.message}" }
     }
 
-    private fun placeCall(target: String): String {
-        val raw = target.trim()
-        if (raw.isEmpty()) return "Call ke liye naam ya number batayein."
+    private fun placeCall(target: String, speaker: Boolean = false): String {
+        val rawInput = target.trim()
+        if (rawInput.isEmpty()) return "Call ke liye naam ya number batayein."
+        val raw = memoryStore.resolveAlias(rawInput)
         val number = if (raw.any { it.isDigit() } && raw.replace(Regex("""[\d+\-\s()]"""), "").isEmpty()) {
             raw
         } else {
-            findContactNumber(raw) ?: return "Contacts mein \"$raw\" nahi mila (ya READ_CONTACTS permission off hai)."
+            findContactNumber(raw) ?: return "Contacts mein \"$rawInput\" nahi mila (ya alias save karein: \"$rawInput ka number +971...\")."
         }
 
         val hasCallPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) ==
@@ -284,7 +322,16 @@ class DeviceController(
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
-        return if (hasCallPerm) "$raw ($number) ko call laga di." else "Dialer khol diya: $raw ($number)."
+        if (speaker) {
+            runCatching {
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                am.mode = AudioManager.MODE_IN_CALL
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = true
+            }
+        }
+        val spkTag = if (speaker) " (speaker)" else ""
+        return if (hasCallPerm) "$rawInput ($number) ko call laga di$spkTag." else "Dialer khol diya: $rawInput ($number)$spkTag."
     }
 
     private fun findContactNumber(nameQuery: String): String? {

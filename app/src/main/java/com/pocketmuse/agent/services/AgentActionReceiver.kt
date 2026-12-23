@@ -13,7 +13,7 @@ class AgentActionReceiver : BroadcastReceiver() {
         val app = context.applicationContext as? PocketMuseApp ?: return
         when (intent.action) {
             ACTION_TRIGGER_VOICE -> {
-                app.agentEngine.wakeEngine.triggerManualCommandListen()
+                app.agentEngine.activateJarvisVoice()
             }
             ACTION_QUICK_COMMAND -> {
                 val input = RemoteInput.getResultsFromIntent(intent)

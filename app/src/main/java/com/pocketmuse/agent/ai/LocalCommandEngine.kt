@@ -6,8 +6,9 @@ import java.util.Calendar
 import java.util.Locale
 
 /**
- * 100% offline, instant, zero-cost intent parser supporting Roman Urdu + English.
- * Handles everyday mobile commands directly without any internet or LLM call.
+ * 100% offline, instant (<20ms), zero-cost intent parser supporting Roman Urdu + English.
+ * Handles everyday mobile commands, Antigravity app control, calls, time/date, weather/rain,
+ * news, contact aliases, and voice approvals.
  */
 object LocalCommandEngine {
 
@@ -16,7 +17,81 @@ object LocalCommandEngine {
         if (text.isEmpty()) return null
         val lower = text.lowercase(Locale.ROOT)
 
-        // 1. Flashlight / Torch
+        // 0. Antigravity App & Voice Prompt Macro
+        Regex("""^(?:antigravity|anti gravity)\s+(?:mein|me|main|par|pe|in)?\s*(?:likho|likh|type|search|bhejo|prompt|ask|bolo|karo)\s*[:\-]?\s*(.+)""", RegexOption.IGNORE_CASE)
+            .find(text)?.let { m ->
+                val prompt = m.groupValues[1].trim()
+                if (prompt.isNotEmpty()) {
+                    return AgentAction(
+                        "antigravity_prompt",
+                        JSONObject().put("prompt", prompt),
+                        "Offline command: Antigravity prompt"
+                    )
+                }
+            }
+        if (containsAny(lower, "antigravity", "anti gravity") &&
+            containsAny(lower, "khol", "open", "launch", "start", "chala", "run") ||
+            lower in listOf("antigravity", "anti gravity")
+        ) {
+            return AgentAction("open_app", JSONObject().put("app_name", "Antigravity"), "Offline command: open Antigravity")
+        }
+
+        // 1. Live Time / Date / Day (instant offline!)
+        if (containsAny(lower, "time kya", "what time", "waqt kya", "kitne baje", "time batao", "abhi kya time", "current time") ||
+            lower in listOf("time", "waqt")
+        ) {
+            return AgentAction("get_time_date", JSONObject().put("mode", "time"), "Offline command: time")
+        }
+        if (containsAny(lower, "date kya", "aaj date", "tareekh", "aaj kya din", "today's date", "what date", "what day") ||
+            lower in listOf("date", "day")
+        ) {
+            return AgentAction("get_time_date", JSONObject().put("mode", "date"), "Offline command: date")
+        }
+
+        // 2. Weather & Rain forecast (Open-Meteo $0 free, no key!)
+        if (containsAny(lower, "barish", "baarish", "rain", "raining", "drizzle", "umbrella")) {
+            val city = extractCity(text)
+            return AgentAction(
+                "get_weather",
+                JSONObject().put("city", city).put("rain_focus", true),
+                "Live tool: rain forecast"
+            )
+        }
+        if (containsAny(lower, "mosam", "mausam", "weather", "temperature", "garmi", "sardi", "forecast", "dhoop")) {
+            val city = extractCity(text)
+            return AgentAction(
+                "get_weather",
+                JSONObject().put("city", city).put("rain_focus", false),
+                "Live tool: weather"
+            )
+        }
+
+        // 3. News / Current headlines ($0 free Google News RSS)
+        if (containsAny(lower, "news", "khabrein", "khabrain", "khabar", "headlines", "taza khabar", "breaking")) {
+            val topic = Regex("""(?:news|khabrein|khabrain|khabar)\s+(?:about|of|on|ki|ke)?\s*(.+)""", RegexOption.IGNORE_CASE)
+                .find(text)?.groupValues?.get(1)?.trim()
+                ?.takeUnless { it.lowercase(Locale.ROOT) in listOf("kya hai", "batao", "sunao", "dikhao", "hai", "today", "aaj ki") }
+                .orEmpty()
+            return AgentAction("get_news", JSONObject().put("topic", topic), "Live tool: news")
+        }
+
+        // 4. Learn Contact Alias ("ammi ka number +971..." or "alias ammi = ...")
+        Regex("""^(?:alias|contact alias)\s+([a-zA-Z]+)\s*[:=]\s*(.+)""", RegexOption.IGNORE_CASE).find(text)?.let { m ->
+            return AgentAction(
+                "save_alias",
+                JSONObject().put("alias", m.groupValues[1].trim()).put("target", m.groupValues[2].trim()),
+                "Self-learning: save contact alias"
+            )
+        }
+        Regex("""^([a-zA-Z]+)\s+ka\s+number\s+(\+?[\d\s\-]{5,})$""", RegexOption.IGNORE_CASE).find(text)?.let { m ->
+            return AgentAction(
+                "save_alias",
+                JSONObject().put("alias", m.groupValues[1].trim()).put("target", m.groupValues[2].replace(" ", "")),
+                "Self-learning: save contact alias"
+            )
+        }
+
+        // 5. Flashlight / Torch
         if (containsAny(lower, "torch", "flashlight", "flash light", "light on", "light off", "batti")) {
             val turnOff = containsAny(lower, "off", "band", "bund", "close", "disable")
             val turnOn = containsAny(lower, "on", "khol", "jala", "chala", "open", "enable")
@@ -27,7 +102,7 @@ object LocalCommandEngine {
             }
         }
 
-        // 2. Reminders / Background Scheduled Tasks
+        // 6. Reminders / Background Scheduled Tasks
         Regex("""(\d+)\s*(min|mins|minute|minutes|mint)\s*(baad|after|later)?\s*(yaad\s*dilao|yaad\s*dilana|remind|reminder|alert)?\s*[:\-]?\s*(.+)""", RegexOption.IGNORE_CASE)
             .find(text)?.let { match ->
                 val minutes = match.groupValues[1].toLongOrNull() ?: 0L
@@ -61,7 +136,7 @@ object LocalCommandEngine {
                 }
                 return AgentAction(
                     "set_timer",
-                    JSONObject().put("seconds", seconds).put("message", "PocketMuse Timer"),
+                    JSONObject().put("seconds", seconds).put("message", "Jarvis Timer"),
                     "Offline command: set timer"
                 )
             }
@@ -79,19 +154,19 @@ object LocalCommandEngine {
                 if (hour in 0..23 && minute in 0..59) {
                     return AgentAction(
                         "set_alarm",
-                        JSONObject().put("hour", hour).put("minute", minute).put("message", "PocketMuse Alarm"),
+                        JSONObject().put("hour", hour).put("minute", minute).put("message", "Jarvis Alarm"),
                         "Offline command: set alarm"
                     )
                 }
             }
         }
 
-        // 3. Volume control
+        // 7. Volume control
         if (containsAny(lower, "volume", "awaz", "awaaz", "sound", "mute", "silent", "unmute")) {
             return when {
                 containsAny(lower, "mute", "silent", "chup", "band") ->
                     AgentAction("volume", JSONObject().put("mode", "mute"), "Offline command: mute")
-                containsAny(lower, "max", "full", "zyada") && containsAny(lower, "full", "max") ->
+                containsAny(lower, "max", "full") ->
                     AgentAction("volume", JSONObject().put("mode", "max"), "Offline command: max volume")
                 containsAny(lower, "up", "badha", "barha", "tez", "increase", "high") ->
                     AgentAction("volume", JSONObject().put("mode", "up"), "Offline command: volume up")
@@ -101,12 +176,12 @@ object LocalCommandEngine {
             }
         }
 
-        // 4. Device Status (battery, time, date, storage)
-        if (containsAny(lower, "battery", "charge", "charging", "time kya", "what time", "waqt", "date", "tareekh", "status", "phone info")) {
+        // 8. Device Status (battery, storage)
+        if (containsAny(lower, "battery", "charge", "charging", "status", "phone info", "storage")) {
             return AgentAction("device_status", JSONObject(), "Offline command: device status")
         }
 
-        // 5. Notes / Memory
+        // 9. Notes / Memory
         val notePrefixes = listOf("note:", "note ", "yaad rakhna:", "yaad rakhna ", "yaad rakh:", "yaad rakh ", "remember ", "remember:", "save note ")
         for (p in notePrefixes) {
             if (lower.startsWith(p)) {
@@ -120,7 +195,7 @@ object LocalCommandEngine {
             return AgentAction("list_notes", JSONObject(), "Offline command: list notes")
         }
 
-        // 6. Notifications reading
+        // 10. Notifications reading & reply
         if (containsAny(lower, "notifications", "notification", "messages parho", "read messages", "unread", "kiska message", "koi message")) {
             if (containsAny(lower, "reply", "jawab")) {
                 val m = Regex("""(?:reply|jawab)\s+(?:to\s+)?(.+?)\s*[:\-]\s*(.+)""", RegexOption.IGNORE_CASE).find(text)
@@ -138,12 +213,15 @@ object LocalCommandEngine {
             return AgentAction("read_notifications", JSONObject(), "Offline command: read notifications")
         }
 
-        // 7. Scheduled tasks list
+        // 11. Scheduled tasks & Self-improvement review
         if (containsAny(lower, "show tasks", "my tasks", "scheduled tasks", "tasks dikhao", "reminders dikhao", "background tasks")) {
             return AgentAction("list_tasks", JSONObject(), "Offline command: list tasks")
         }
+        if (containsAny(lower, "self review", "self improve", "scorecard", "kitna improve", "progress report")) {
+            return AgentAction("self_review", JSONObject(), "Self-improvement scorecard")
+        }
 
-        // 8. Global & Screen Actions (Accessibility)
+        // 12. Global & Screen Actions (Accessibility)
         if (lower in listOf("back", "piche", "peeche", "wapas", "go back")) {
             return AgentAction("global_action", JSONObject().put("name", "back"), "Offline command: back")
         }
@@ -175,7 +253,7 @@ object LocalCommandEngine {
             return AgentAction("type_text", JSONObject().put("text", it.groupValues[1].trim()), "Offline command: type text")
         }
 
-        // 9. Settings Panels
+        // 13. Settings Panels
         when {
             containsAny(lower, "wifi", "wi-fi") && containsAny(lower, "setting", "khol", "open", "on", "off", "band", "chala") ->
                 return AgentAction("open_settings", JSONObject().put("section", "wifi"), "Offline command: wifi settings")
@@ -193,12 +271,19 @@ object LocalCommandEngine {
                 return AgentAction("open_settings", JSONObject().put("section", "main"), "Offline command: settings")
         }
 
-        // 10. Calls & SMS (protected by safety approval gate!)
+        // 14. Calls (with optional speakerphone flag!) & SMS
+        val wantSpeaker = containsAny(lower, "speaker", "loudspeaker", "loud")
         Regex("""^(?:call|dial|phone karo|call karo)\s+(.+)""", RegexOption.IGNORE_CASE).find(text)?.let {
-            return AgentAction("call", JSONObject().put("target", it.groupValues[1].trim()), "Offline command: phone call")
+            val cleaned = it.groupValues[1].replace(Regex("""\b(on speaker|speaker par|loudspeaker|speaker)\b""", RegexOption.IGNORE_CASE), "").trim()
+            if (cleaned.isNotEmpty()) {
+                return AgentAction("call", JSONObject().put("target", cleaned).put("speaker", wantSpeaker), "Offline command: phone call")
+            }
         }
-        Regex("""^(.+?)\s+ko\s+call\s*(?:karo|lagao|mila|milao)?$""", RegexOption.IGNORE_CASE).find(text)?.let {
-            return AgentAction("call", JSONObject().put("target", it.groupValues[1].trim()), "Offline command: phone call")
+        Regex("""^(.+?)\s+ko\s+(?:call|phone)\s*(?:karo|lagao|mila|milao)?(?:\s+speaker\s*(?:par|pe)?)?$""", RegexOption.IGNORE_CASE).find(text)?.let {
+            val cleaned = it.groupValues[1].trim()
+            if (cleaned.isNotEmpty()) {
+                return AgentAction("call", JSONObject().put("target", cleaned).put("speaker", wantSpeaker), "Offline command: phone call")
+            }
         }
         Regex("""^(?:sms|message|text)\s+(\+?\d[\d\s\-]{5,})\s+(.+)""", RegexOption.IGNORE_CASE).find(text)?.let {
             return AgentAction(
@@ -208,7 +293,7 @@ object LocalCommandEngine {
             )
         }
 
-        // 11. Web / YouTube search
+        // 15. Web / YouTube search
         Regex("""^(?:youtube\s+search|search\s+youtube|youtube\s+par\s+search)\s+(.+)""", RegexOption.IGNORE_CASE).find(text)?.let {
             val q = java.net.URLEncoder.encode(it.groupValues[1].trim(), "UTF-8")
             return AgentAction("open_url", JSONObject().put("url", "https://www.youtube.com/results?search_query=$q"), "Offline command: youtube search")
@@ -221,7 +306,7 @@ object LocalCommandEngine {
             return AgentAction("open_url", JSONObject().put("url", text), "Offline command: open URL")
         }
 
-        // 12. Open any installed app (English + Roman Urdu)
+        // 16. Open any installed app (English + Roman Urdu)
         Regex("""^(?:open|launch|start|run)\s+(.+)""", RegexOption.IGNORE_CASE).find(text)?.let {
             val app = it.groupValues[1].trim()
             if (app.isNotEmpty()) {
@@ -230,12 +315,12 @@ object LocalCommandEngine {
         }
         Regex("""^(.+?)\s+(?:kholo|khol|kholdo|open\s+karo|chalao|chala\s+do|lagao|start\s+karo)$""", RegexOption.IGNORE_CASE).find(text)?.let {
             val app = it.groupValues[1].trim()
-            if (app.isNotEmpty() && !containsAny(app.lowercase(Locale.ROOT), "light", "torch", "flash", "alarm", "timer", "settings")) {
+            if (app.isNotEmpty() && !containsAny(app.lowercase(Locale.ROOT), "light", "torch", "flash", "alarm", "timer", "settings", "call", "phone")) {
                 return AgentAction("open_app", JSONObject().put("app_name", app), "Offline command: open app")
             }
         }
 
-        // 13. Simple offline greetings / help
+        // 17. Greetings / help
         if (lower in listOf("hi", "hello", "hey", "salam", "assalam o alaikum", "assalamualaikum", "aoa", "help", "madad", "kya kar sakte ho", "commands")) {
             return AgentAction(
                 "done",
@@ -247,24 +332,31 @@ object LocalCommandEngine {
         return null
     }
 
+    private fun extractCity(text: String): String {
+        val m = Regex("""(?:in|mein|me)\s+([A-Za-z][A-Za-z\s]{1,20})$""", RegexOption.IGNORE_CASE).find(text.trim())
+            ?: return ""
+        val candidate = m.groupValues[1].trim()
+        val stop = setOf("aaj", "today", "now", "abhi", "barish", "rain", "weather", "mosam", "mausam", "kya", "hai")
+        return if (candidate.lowercase(Locale.ROOT) in stop) "" else candidate
+    }
+
     fun offlineHelpText(): String {
         val cal = Calendar.getInstance()
         val greet = when (cal.get(Calendar.HOUR_OF_DAY)) {
-            in 5..11 -> "Good morning, sir!"
-            in 12..16 -> "Good afternoon, sir!"
-            in 17..20 -> "Good evening, sir!"
-            else -> "At your service, Boss!"
+            in 5..11 -> "Good morning Boss!"
+            in 12..16 -> "Good afternoon Boss!"
+            in 17..20 -> "Good evening Boss!"
+            else -> "Ji Boss, ready hoon!"
         }
-        return "$greet Main J.A.R.V.I.S. hoon — aapka voice-activated offline + online AI agent.\n\n" +
-            "Mujhe jagane ke liye bolein:\n" +
-            "• \"Hey Jarvis\" / \"Jarvis torch on\" / \"Sun Jarvis YouTube kholo\"\n" +
-            "• Ya upar glowing Orb par tap karein!\n\n" +
-            "Offline quick commands:\n" +
-            "• \"torch on\" / \"alarm lagao 7:30 am\" / \"timer 5 min\"\n" +
-            "• \"battery kitni hai\" / \"volume badhao\" / \"notifications parho\"\n" +
-            "• \"yaad rakhna: ...\" / \"10 min baad yaad dilana ...\"\n" +
-            "• \"screen par kya hai\" / \"scroll down\" / \"tap Search\"\n" +
-            "• \"call Ali\" (pehle Safety Approval lega)"
+        return "$greet Main Jarvis hoon (v2.0 Pro) — Sherpa-ONNX offline wake word + Gemini Live voice + Self-Improvement ke saath.\n\n" +
+            "Bina haath lagaye bolein \"Jarvis\":\n" +
+            "• \"Antigravity kholo\" / \"Antigravity mein likho ...\"\n" +
+            "• \"Time kya hua hai\" / \"Date kya hai\"\n" +
+            "• \"Aaj mosam kaisa hai\" / \"Barish hogi kya\"\n" +
+            "• \"Aaj ki news sunao\"\n" +
+            "• \"Ammi ko call lagao speaker par\" (\"Haan\"/\"Cancel\" bol kar confirm!)\n" +
+            "• \"Ammi ka number +971...\" (alias yaad rakh lega)\n" +
+            "• \"Self review\" (dekho kitna improve hua!)"
     }
 
     private fun containsAny(text: String, vararg keys: String): Boolean =

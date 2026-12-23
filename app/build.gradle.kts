@@ -11,8 +11,12 @@ android {
         applicationId = "com.pocketmuse.agent"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 4
+        versionName = "2.0.0"
+
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -48,7 +52,7 @@ android {
     }
 
     androidResources {
-        noCompress += listOf("litertlm", "tflite", "task")
+        noCompress += listOf("litertlm", "tflite", "task", "onnx")
     }
 }
 
@@ -65,6 +69,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.0")
+    implementation(files("libs/sherpa-onnx-2.0.4.aar"))
 }
 
 kotlin {

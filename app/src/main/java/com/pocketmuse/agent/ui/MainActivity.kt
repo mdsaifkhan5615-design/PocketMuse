@@ -105,15 +105,19 @@ class MainActivity : AppCompatActivity() {
             app.agentEngine.visualState.collect { st ->
                 runOnUiThread {
                     binding.jarvisOrb.setState(st)
-                    binding.tvJarvisState.text = st.label
+                    binding.tvJarvisState.text = if (app.agentEngine.geminiLive.isActive()) "LIVE VOICE" else st.label
                     binding.tvJarvisState.setTextColor(android.graphics.Color.parseColor(st.hexColor))
-                    binding.tvJarvisHint.text = when (st) {
-                        JarvisVisualState.WAKE_ARMED -> "Sun raha hoon — bolein \"Hey Jarvis\""
-                        JarvisVisualState.COMMAND_LISTEN -> "Boliye Boss, main sun raha hoon..."
-                        JarvisVisualState.THINKING -> "Process kar raha hoon, sir..."
-                        JarvisVisualState.SPEAKING -> "Jawab de raha hoon..."
-                        JarvisVisualState.APPROVAL -> "Safety approval zaroori hai, sir"
-                        JarvisVisualState.STANDBY -> "Orb tap karein ya WAKE ON karein"
+                    binding.tvJarvisHint.text = when {
+                        app.agentEngine.geminiLive.isActive() -> "Gemini Live ON — bolen, beech mein kaat bhi sakte ho!"
+                        st == JarvisVisualState.WAKE_ARMED -> {
+                            val eng = if (app.agentEngine.wakeEngine.isUsingSherpa()) "Sherpa-ONNX" else "Speech"
+                            "Armed ($eng • no beep) — bolein \"Jarvis\""
+                        }
+                        st == JarvisVisualState.COMMAND_LISTEN -> "Boliye Boss, main sun raha hoon..."
+                        st == JarvisVisualState.THINKING -> "Soch raha hoon Boss..."
+                        st == JarvisVisualState.SPEAKING -> "Jawab de raha hoon..."
+                        st == JarvisVisualState.APPROVAL -> "Safety confirm: bolein \"Haan\" ya \"Cancel\""
+                        else -> "Orb tap karein ya WAKE ON karein"
                     }
                     updateHeaderPill()
                 }
@@ -121,7 +125,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         lifecycleScope.launch {
-            app.agentEngine.wakeEngine.audioLevel.collect { lvl ->
+            app.agentEngine.activeAudioLevel.collect { lvl ->
                 runOnUiThread {
                     binding.jarvisOrb.setAudioLevel(lvl)
                 }
@@ -159,6 +163,9 @@ class MainActivity : AppCompatActivity() {
         } else if (app.prefs.wakeWordEnabled && hasMic) {
             app.agentEngine.wakeEngine.start()
         }
+        if (app.prefs.overlayOrbEnabled && Settings.canDrawOverlays(this)) {
+            com.pocketmuse.agent.services.FloatingOrbService.start(this)
+        }
     }
 
     override fun onResume() {
@@ -186,7 +193,8 @@ class MainActivity : AppCompatActivity() {
             if (next) {
                 AgentForegroundService.start(this, useMic = true)
                 app.agentEngine.wakeEngine.start()
-                Toast.makeText(this, "Wake Word ON — bolein \"Hey Jarvis\"", Toast.LENGTH_SHORT).show()
+                val label = if (app.agentEngine.wakeEngine.isUsingSherpa()) "Sherpa-ONNX offline wake ON" else "Wake Word ON"
+                Toast.makeText(this, "$label — bolein \"Jarvis\"", Toast.LENGTH_SHORT).show()
             } else {
                 app.agentEngine.wakeEngine.stop()
                 if (app.prefs.backgroundServiceEnabled) AgentForegroundService.start(this, useMic = false)
@@ -201,7 +209,7 @@ class MainActivity : AppCompatActivity() {
             if (!hasMic) {
                 permsLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
             } else {
-                app.agentEngine.wakeEngine.triggerManualCommandListen()
+                app.agentEngine.activateJarvisVoice()
             }
         }
         binding.btnHudTestVoice.setOnClickListener {
@@ -210,7 +218,7 @@ class MainActivity : AppCompatActivity() {
             if (!hasMic) {
                 permsLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
             } else {
-                app.agentEngine.wakeEngine.triggerManualCommandListen()
+                app.agentEngine.activateJarvisVoice()
             }
         }
 
@@ -260,13 +268,16 @@ class MainActivity : AppCompatActivity() {
         binding.rvChat.adapter = chatAdapter
 
         val quickChips = listOf(
+            "Time" to "time kya hua hai",
+            "Weather" to "aaj mosam kaisa hai",
+            "Rain?" to "barish hogi kya",
+            "News" to "aaj ki news sunao",
+            "Antigravity" to "antigravity kholo",
             "Battery" to "battery kitni hai",
             "Torch ON" to "torch on",
-            "Torch OFF" to "torch off",
             "Notifications" to "notifications parho",
             "Read Screen" to "screen par kya hai",
-            "Notes" to "notes dikhao",
-            "Help" to "help"
+            "Scorecard" to "self review"
         )
         for ((label, cmd) in quickChips) {
             val tv = TextView(this).apply {
@@ -351,6 +362,32 @@ class MainActivity : AppCompatActivity() {
                 binding.etNewNote.setText("")
                 refreshTasksAndNotes()
             }
+        }
+
+        binding.btnRunReview.setOnClickListener {
+            val summary = app.agentEngine.selfImprover.runNightlyReview()
+            refreshTasksAndNotes()
+            Toast.makeText(this, summary, Toast.LENGTH_LONG).show()
+        }
+
+        binding.btnClearShortcuts.setOnClickListener {
+            app.memoryStore.clearShortcuts()
+            refreshTasksAndNotes()
+            Toast.makeText(this, "Learned shortcuts reset", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnSaveAlias.setOnClickListener {
+            val alias = binding.etAliasName.text.toString().trim()
+            val target = binding.etAliasTarget.text.toString().trim()
+            if (alias.isEmpty() || target.isEmpty()) {
+                Toast.makeText(this, "Alias aur number/naam dono likhein", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            app.memoryStore.saveAlias(alias, target)
+            binding.etAliasName.setText("")
+            binding.etAliasTarget.setText("")
+            refreshTasksAndNotes()
+            Toast.makeText(this, "Saved alias: $alias -> $target", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -444,6 +481,51 @@ class MainActivity : AppCompatActivity() {
                 binding.llNoteList.addView(card, lp)
             }
         }
+
+        val stats = app.agentEngine.selfImprover.buildScorecard()
+        binding.tvScorecard.text =
+            "Commands: ${stats.totalCommands}  |  Success: ${stats.successRatePct}%\n" +
+                "Avg Speed: ${stats.avgLatencyMs} ms  |  Offline/Local: ${stats.offlinePct}%\n" +
+                "Auto-Shortcuts: ${stats.promotedShortcuts}  |  Contact Aliases: ${stats.aliasCount}\n" +
+                "Last Review: ${stats.lastReviewSummary}"
+
+        binding.llAliasList.removeAllViews()
+        val aliases = app.memoryStore.loadAliases()
+        if (aliases.isEmpty()) {
+            binding.llAliasList.addView(emptyHint("Koi alias nahi hai (e.g. Ammi -> +971...)."))
+        } else {
+            aliases.forEach { a ->
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setBackgroundResource(R.drawable.bg_card)
+                    setPadding(24, 16, 16, 16)
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                }
+                val tv = TextView(this).apply {
+                    text = "${a.alias}  →  ${a.target}"
+                    setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+                    textSize = 13f
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val del = MaterialButton(this).apply {
+                    text = "X"
+                    textSize = 11f
+                    setBackgroundColor(ContextCompat.getColor(this@MainActivity, R.color.bg_surface))
+                    setTextColor(ContextCompat.getColor(this@MainActivity, R.color.accent_rose))
+                    setOnClickListener {
+                        app.memoryStore.deleteAlias(a.alias)
+                        refreshTasksAndNotes()
+                    }
+                }
+                card.addView(tv)
+                card.addView(del)
+                val lp = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = 8 }
+                binding.llAliasList.addView(card, lp)
+            }
+        }
     }
 
     private fun emptyHint(text: String): TextView = TextView(this).apply {
@@ -493,6 +575,34 @@ class MainActivity : AppCompatActivity() {
             }
             permsLauncher.launch(perms.toTypedArray())
         }
+        binding.btnPermOverlay.setOnClickListener {
+            if (!Settings.canDrawOverlays(this)) {
+                runCatching {
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:$packageName")
+                        )
+                    )
+                }
+            } else {
+                app.prefs.overlayOrbEnabled = true
+                binding.cbOverlayOrb.isChecked = true
+                com.pocketmuse.agent.services.FloatingOrbService.start(this)
+                Toast.makeText(this, "Floating Jarvis Orb ON!", Toast.LENGTH_SHORT).show()
+            }
+        }
+        binding.cbOverlayOrb.isChecked = app.prefs.overlayOrbEnabled
+        binding.cbOverlayOrb.setOnCheckedChangeListener { _, isChecked ->
+            if (isChecked && !Settings.canDrawOverlays(this)) {
+                binding.cbOverlayOrb.isChecked = false
+                Toast.makeText(this, "Pehle button 6 se Overlay permission dein", Toast.LENGTH_SHORT).show()
+                return@setOnCheckedChangeListener
+            }
+            app.prefs.overlayOrbEnabled = isChecked
+            if (isChecked) com.pocketmuse.agent.services.FloatingOrbService.start(this)
+            else com.pocketmuse.agent.services.FloatingOrbService.stop(this)
+        }
         binding.btnStartBg.setOnClickListener {
             app.prefs.backgroundServiceEnabled = true
             AgentForegroundService.start(this)
@@ -513,6 +623,9 @@ class MainActivity : AppCompatActivity() {
         val pm = getSystemService(POWER_SERVICE) as PowerManager
         val batt = if (pm.isIgnoringBatteryOptimizations(packageName)) "Unrestricted" else "Restricted"
         val bg = if (AgentForegroundService.isRunning) "RUNNING" else "STOPPED"
+        val overlay = if (Settings.canDrawOverlays(this)) (if (com.pocketmuse.agent.services.FloatingOrbService.isRunning) "ACTIVE" else "ALLOWED") else "OFF"
+        val kws = if (app.agentEngine.wakeEngine.isUsingSherpa()) "Sherpa-ONNX ON" else "Speech Fallback"
+        val live = if (app.agentEngine.geminiLive.canUseLive()) "READY (${app.prefs.geminiLiveModel})" else "Needs Gemini Key"
         val mic = if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) "OK" else "Missing"
         val call = if (ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) "OK" else "Missing"
         val localAi = if (app.agentEngine.embeddedLlm.isLoaded()) "LOADED"
@@ -520,11 +633,13 @@ class MainActivity : AppCompatActivity() {
         else "NOT DOWNLOADED"
 
         binding.tvSetupStatus.text =
-            "Built-in Local AI: $localAi\n" +
+            "Offline Wake Engine: $kws\n" +
+                "Gemini Live Voice: $live\n" +
+                "Floating Orb Overlay: $overlay\n" +
+                "Built-in Local AI: $localAi\n" +
                 "Accessibility (Apps Control): $acc\n" +
                 "Notification Reader: $notif\n" +
-                "Battery Mode: $batt\n" +
-                "Background Agent: $bg\n" +
+                "Battery Mode: $batt  |  BG: $bg\n" +
                 "Mic: $mic  |  Call: $call"
     }
 
@@ -532,18 +647,18 @@ class MainActivity : AppCompatActivity() {
         val p = app.prefs
         val emb = app.agentEngine.embeddedLlm
 
-        if (p.embeddedModelId == EmbeddedLocalLlm.MODEL_STANDARD_ID) {
-            binding.rbModelStandard.isChecked = true
-        } else {
-            binding.rbModelCompact.isChecked = true
+        when (p.embeddedModelId) {
+            EmbeddedLocalLlm.MODEL_PRO_ID -> binding.rbModelPro.isChecked = true
+            EmbeddedLocalLlm.MODEL_STANDARD_ID -> binding.rbModelStandard.isChecked = true
+            else -> binding.rbModelCompact.isChecked = true
         }
         binding.cbEmbeddedGpu.isChecked = p.embeddedUseGpu
 
         binding.rgLocalModel.setOnCheckedChangeListener { _, checkedId ->
-            p.embeddedModelId = if (checkedId == R.id.rbModelStandard) {
-                EmbeddedLocalLlm.MODEL_STANDARD_ID
-            } else {
-                EmbeddedLocalLlm.MODEL_COMPACT_ID
+            p.embeddedModelId = when (checkedId) {
+                R.id.rbModelPro -> EmbeddedLocalLlm.MODEL_PRO_ID
+                R.id.rbModelStandard -> EmbeddedLocalLlm.MODEL_STANDARD_ID
+                else -> EmbeddedLocalLlm.MODEL_COMPACT_ID
             }
             emb.refreshStateFromDisk()
         }
@@ -603,8 +718,16 @@ class MainActivity : AppCompatActivity() {
         binding.cbSafety.isChecked = p.safetyGateEnabled
         binding.cbVoiceReply.isChecked = p.voiceReplyEnabled
         binding.cbBatteryAlert.isChecked = p.batteryAlertEnabled
+        binding.cbSelfImprove.isChecked = p.selfImproveEnabled
+        binding.cbVoiceConfirm.isChecked = p.voiceConfirmEnabled
+        binding.cbSpeakerCalls.isChecked = p.speakerphoneCalls
+        binding.etUserCity.setText(p.userCity)
+        binding.etNewsRegion.setText(p.newsRegion)
 
         binding.cbWakeEnabled.isChecked = p.wakeWordEnabled
+        binding.cbSherpaKws.isChecked = p.useSherpaKws
+        binding.cbUseGeminiLive.isChecked = p.useGeminiLive
+        binding.etGeminiLiveModel.setText(p.geminiLiveModel)
         binding.cbJarvisSfx.isChecked = p.jarvisSfxEnabled
         binding.cbOfflineSpeech.isChecked = p.preferOfflineSpeech
         binding.cbUseGeminiTts.isChecked = p.useGeminiTts
@@ -648,7 +771,7 @@ class MainActivity : AppCompatActivity() {
                             p.offlineVoiceName = voices[idx - 1].first
                             binding.btnPickOfflineVoice.text = "Offline Voice"
                         }
-                        app.agentEngine.speakText("Yes Boss, ab yeh awaz set ho gayi hai.", force = true)
+                        app.agentEngine.speakText("Ji Boss, ab yeh awaz set ho gayi hai!", force = true)
                     }
                     .show()
             }
@@ -731,10 +854,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun saveSettingsFromUi() {
         val p = app.prefs
-        p.embeddedModelId = if (binding.rbModelStandard.isChecked) {
-            EmbeddedLocalLlm.MODEL_STANDARD_ID
-        } else {
-            EmbeddedLocalLlm.MODEL_COMPACT_ID
+        p.embeddedModelId = when {
+            binding.rbModelPro.isChecked -> EmbeddedLocalLlm.MODEL_PRO_ID
+            binding.rbModelStandard.isChecked -> EmbeddedLocalLlm.MODEL_STANDARD_ID
+            else -> EmbeddedLocalLlm.MODEL_COMPACT_ID
         }
         p.embeddedUseGpu = binding.cbEmbeddedGpu.isChecked
         p.brainMode = when (binding.rgMode.checkedRadioButtonId) {
@@ -746,7 +869,15 @@ class MainActivity : AppCompatActivity() {
         p.safetyGateEnabled = binding.cbSafety.isChecked
         p.voiceReplyEnabled = binding.cbVoiceReply.isChecked
         p.batteryAlertEnabled = binding.cbBatteryAlert.isChecked
+        p.selfImproveEnabled = binding.cbSelfImprove.isChecked
+        p.voiceConfirmEnabled = binding.cbVoiceConfirm.isChecked
+        p.speakerphoneCalls = binding.cbSpeakerCalls.isChecked
+        p.userCity = binding.etUserCity.text.toString()
+        p.newsRegion = binding.etNewsRegion.text.toString()
         p.wakeWordEnabled = binding.cbWakeEnabled.isChecked
+        p.useSherpaKws = binding.cbSherpaKws.isChecked
+        p.useGeminiLive = binding.cbUseGeminiLive.isChecked
+        p.geminiLiveModel = binding.etGeminiLiveModel.text.toString()
         p.jarvisSfxEnabled = binding.cbJarvisSfx.isChecked
         p.preferOfflineSpeech = binding.cbOfflineSpeech.isChecked
         p.useGeminiTts = binding.cbUseGeminiTts.isChecked

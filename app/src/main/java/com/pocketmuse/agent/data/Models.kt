@@ -75,3 +75,44 @@ data class ProviderSlot(
     val model: String,
     val isLocal: Boolean = false
 )
+
+data class ContactAlias(
+    val alias: String,
+    val target: String
+)
+
+data class LearnedShortcut(
+    val phrase: String,
+    val actionType: String,
+    val paramsJson: String,
+    val hitCount: Int = 1,
+    val promoted: Boolean = false,
+    val lastUsedAt: Long = System.currentTimeMillis()
+)
+
+data class AuditEntry(
+    val timestamp: Long = System.currentTimeMillis(),
+    val input: String,
+    val actionType: String,
+    val source: String,
+    val latencyMs: Long,
+    val success: Boolean,
+    val summary: String
+)
+
+data class HabitEntry(
+    val hourOfDay: Int,
+    val actionKey: String,
+    val count: Int = 1
+)
+
+data class ScorecardStats(
+    val totalCommands: Int,
+    val successRatePct: Int,
+    val avgLatencyMs: Long,
+    val offlinePct: Int,
+    val promotedShortcuts: Int,
+    val aliasCount: Int,
+    val lastReviewSummary: String
+)
+

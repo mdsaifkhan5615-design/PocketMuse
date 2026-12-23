@@ -352,15 +352,23 @@ class EmbeddedLocalLlm(
 
     companion object {
         const val MODEL_COMPACT_ID = "qwen3_06b_compact"
+        const val MODEL_PRO_ID = "qwen3_17b_compact"
         const val MODEL_STANDARD_ID = "qwen3_06b_std"
 
         val AVAILABLE_MODELS = listOf(
             LocalModelSpec(
                 id = MODEL_COMPACT_ID,
-                displayName = "Qwen3 0.6B Compact (Recommended)",
+                displayName = "Qwen3 0.6B Compact (Fast)",
                 fileName = "Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm",
                 downloadUrl = "https://huggingface.co/litert-community/Qwen3-0.6B/resolve/main/Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm",
                 sizeLabel = "~328 MB"
+            ),
+            LocalModelSpec(
+                id = MODEL_PRO_ID,
+                displayName = "Qwen3 1.7B Pro (Smarter • Honor 600)",
+                fileName = "Qwen3-1.7B_dynamic_wi4b32_afp32.litertlm",
+                downloadUrl = "https://huggingface.co/litert-community/Qwen3-1.7B/resolve/main/Qwen3-1.7B_dynamic_wi4b32_afp32.litertlm",
+                sizeLabel = "~932 MB"
             ),
             LocalModelSpec(
                 id = MODEL_STANDARD_ID,

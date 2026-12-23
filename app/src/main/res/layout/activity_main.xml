@@ -402,6 +402,135 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="vertical" />
+
+                <!-- Self-Improvement Growth Scorecard (Phase 5) -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="14dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Self-Improvement Scorecard"
+                        android:textColor="@color/accent_emerald"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvScorecard"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingTop="6dp"
+                        android:lineSpacingMultiplier="1.25"
+                        android:text="Stats loading..."
+                        android:textColor="@color/text_primary"
+                        android:textSize="12.5sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnRunReview"
+                            android:layout_width="0dp"
+                            android:layout_height="40dp"
+                            android:layout_weight="1"
+                            android:backgroundTint="@color/accent_emerald"
+                            android:text="Run Self-Review"
+                            android:textAllCaps="false"
+                            android:textColor="@color/text_dark"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <Space
+                            android:layout_width="8dp"
+                            android:layout_height="1dp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnClearShortcuts"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="40dp"
+                            android:layout_weight="1"
+                            android:text="Reset Shortcuts"
+                            android:textAllCaps="false"
+                            android:textColor="@color/accent_rose"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- Contact Aliases ("Ammi", "Bhai") -->
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:paddingTop="16dp"
+                    android:paddingBottom="6dp"
+                    android:text="Contact Aliases (Voice Calls)"
+                    android:textColor="@color/text_primary"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:paddingBottom="8dp">
+
+                    <EditText
+                        android:id="@+id/etAliasName"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="0.9"
+                        android:background="@drawable/bg_card"
+                        android:hint="Ammi / Bhai"
+                        android:padding="11dp"
+                        android:textColor="@color/text_primary"
+                        android:textColorHint="@color/text_secondary"
+                        android:textSize="13sp" />
+
+                    <Space
+                        android:layout_width="6dp"
+                        android:layout_height="1dp" />
+
+                    <EditText
+                        android:id="@+id/etAliasTarget"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1.3"
+                        android:background="@drawable/bg_card"
+                        android:hint="+971... / name"
+                        android:padding="11dp"
+                        android:textColor="@color/text_primary"
+                        android:textColorHint="@color/text_secondary"
+                        android:textSize="13sp" />
+
+                    <Space
+                        android:layout_width="6dp"
+                        android:layout_height="1dp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnSaveAlias"
+                        android:layout_width="wrap_content"
+                        android:layout_height="44dp"
+                        android:backgroundTint="@color/accent_cyan"
+                        android:minWidth="56dp"
+                        android:paddingHorizontal="10dp"
+                        android:text="Add"
+                        android:textAllCaps="false"
+                        android:textColor="@color/text_dark" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/llAliasList"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical" />
             </LinearLayout>
         </ScrollView>
 
@@ -505,6 +634,25 @@
                     android:textAllCaps="false"
                     android:textColor="@color/text_primary" />
 
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnPermOverlay"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:layout_marginTop="8dp"
+                    android:backgroundTint="@color/bg_card"
+                    android:text="6. Floating Orb Overlay (Over Antigravity &amp; All Apps)"
+                    android:textAllCaps="false"
+                    android:textColor="@color/accent_cyan" />
+
+                <CheckBox
+                    android:id="@+id/cbOverlayOrb"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="Show Floating Jarvis Orb on screen"
+                    android:textColor="@color/text_primary"
+                    android:textSize="13sp" />
+
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -591,7 +739,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Built-in Offline Local AI (Qwen3-0.6B)"
+                        android:text="Built-in Offline Local AI (Qwen3 0.6B / 1.7B)"
                         android:textColor="@color/accent_emerald"
                         android:textSize="15sp"
                         android:textStyle="bold" />
@@ -614,8 +762,16 @@
                             android:id="@+id/rbModelCompact"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="Qwen3 0.6B Compact (~328 MB • Recommended)"
+                            android:text="Qwen3 0.6B Compact (~328 MB • Fastest)"
                             android:textColor="@color/text_primary"
+                            android:textSize="12.5sp" />
+
+                        <RadioButton
+                            android:id="@+id/rbModelPro"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="Qwen3 1.7B Pro (~932 MB • Smarter Honor 600)"
+                            android:textColor="@color/accent_emerald"
                             android:textSize="12.5sp" />
 
                         <RadioButton
@@ -803,6 +959,67 @@
                         android:text="Low Battery proactive alert (15%)"
                         android:textColor="@color/text_primary"
                         android:textSize="13sp" />
+
+                    <CheckBox
+                        android:id="@+id/cbSelfImprove"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Self-Improvement Engine (Auto-shortcuts + Nightly Review)"
+                        android:textColor="@color/accent_emerald"
+                        android:textSize="12.5sp" />
+
+                    <CheckBox
+                        android:id="@+id/cbVoiceConfirm"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Voice-Only Confirm (&quot;Haan&quot; / &quot;Cancel&quot; for calls/replies)"
+                        android:textColor="@color/text_primary"
+                        android:textSize="12.5sp" />
+
+                    <CheckBox
+                        android:id="@+id/cbSpeakerCalls"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Hands-free Speakerphone default for calls"
+                        android:textColor="@color/text_primary"
+                        android:textSize="12.5sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:orientation="horizontal">
+
+                        <EditText
+                            android:id="@+id/etUserCity"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1.5"
+                            android:background="@color/bg_surface"
+                            android:hint="City for weather (e.g. Dubai)"
+                            android:padding="10dp"
+                            android:text="Dubai"
+                            android:textColor="@color/text_primary"
+                            android:textColorHint="@color/text_secondary"
+                            android:textSize="12.5sp" />
+
+                        <Space
+                            android:layout_width="8dp"
+                            android:layout_height="1dp" />
+
+                        <EditText
+                            android:id="@+id/etNewsRegion"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="0.7"
+                            android:background="@color/bg_surface"
+                            android:hint="AE/PK"
+                            android:padding="10dp"
+                            android:text="AE"
+                            android:textColor="@color/text_primary"
+                            android:textColorHint="@color/text_secondary"
+                            android:textSize="12.5sp" />
+                    </LinearLayout>
                 </LinearLayout>
 
                 <!-- J.A.R.V.I.S. Voice & Wake Word -->
@@ -817,7 +1034,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="J.A.R.V.I.S. Wake Word &amp; Voice"
+                        android:text="J.A.R.V.I.S. Real-Time Voice &amp; Wake Word"
                         android:textColor="@color/accent_cyan"
                         android:textSize="15sp"
                         android:textStyle="bold" />
@@ -827,9 +1044,38 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
-                        android:text="Always listen for Wake Word (&quot;Hey Jarvis&quot;)"
+                        android:text="Always listen for Wake Word (&quot;Jarvis&quot;)"
                         android:textColor="@color/text_primary"
                         android:textSize="13sp" />
+
+                    <CheckBox
+                        android:id="@+id/cbSherpaKws"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Sherpa-ONNX Offline KWS + Silero VAD (Zero Beep, &lt;100ms)"
+                        android:textColor="@color/accent_emerald"
+                        android:textSize="12.5sp" />
+
+                    <CheckBox
+                        android:id="@+id/cbUseGeminiLive"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Gemini Live Full-Duplex Voice (Same-time reply + Barge-in)"
+                        android:textColor="@color/accent_emerald"
+                        android:textSize="12.5sp" />
+
+                    <EditText
+                        android:id="@+id/etGeminiLiveModel"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:background="@color/bg_surface"
+                        android:hint="gemini-3.8-live"
+                        android:padding="9dp"
+                        android:text="gemini-3.8-live"
+                        android:textColor="@color/text_primary"
+                        android:textColorHint="@color/text_secondary"
+                        android:textSize="12sp" />
 
                     <CheckBox
                         android:id="@+id/cbJarvisSfx"
@@ -853,7 +1099,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="6dp"
                         android:background="@color/bg_surface"
-                        android:hint="hey jarvis, jarvis, sun jarvis, hey muse"
+                        android:hint="hey jarvis, jarvis, okay jarvis, jarvice"
                         android:padding="10dp"
                         android:textColor="@color/text_primary"
                         android:textColorHint="@color/text_secondary"
@@ -899,7 +1145,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
-                        android:text="HD Neural Voice (Free Gemini 3.8 TTS — natural Urdu &amp; English)"
+                        android:text="HD Neural Voice (Free Gemini 3.8 TTS — Friendly &amp; Fast)"
                         android:textColor="@color/accent_emerald"
                         android:textSize="12.5sp" />
 
@@ -915,7 +1161,7 @@
                             android:layout_width="0dp"
                             android:layout_height="40dp"
                             android:layout_weight="1"
-                            android:text="HD Voice: Charon"
+                            android:text="HD Voice: Puck"
                             android:textAllCaps="false"
                             android:textColor="@color/accent_emerald"
                             android:textSize="11.5sp" />

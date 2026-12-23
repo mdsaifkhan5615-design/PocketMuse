@@ -14,22 +14,30 @@ import androidx.core.content.ContextCompat
 import com.pocketmuse.agent.core.JarvisSoundFx
 import com.pocketmuse.agent.data.AppPrefs
 import com.pocketmuse.agent.ui.JarvisVisualState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 /**
- * Free, zero-API-key continuous wake-word & hands-free voice command loop
- * using Android's built-in SpeechRecognizer (supports online + downloaded offline packs).
+ * Hybrid J.A.R.V.I.S. Wake-Word Engine:
+ * - PRIMARY: Offline Sherpa-ONNX Zipformer KWS + Silero VAD v5 (zero beep, <100ms wake, barge-in)
+ * - COMMAND CAPTURE: Fast one-shot SpeechRecognizer (or Gemini Live full-duplex WebSocket)
+ * - FALLBACK: Continuous SpeechRecognizer loop if Sherpa-ONNX is disabled/unavailable
  */
 class WakeWordEngine(
     private val context: Context,
     private val prefs: AppPrefs,
     private val onCommandCaptured: (String) -> Unit,
     private val onWakePromptNeeded: () -> Unit,
+    private val onBargeIn: () -> Unit = {},
     private val onVisualState: (JarvisVisualState) -> Unit
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var recognizer: SpeechRecognizer? = null
 
     @Volatile
@@ -39,47 +47,99 @@ class WakeWordEngine(
     private var pausedForSpeech = false
 
     @Volatile
+    private var pausedForLive = false
+
+    @Volatile
     private var awaitingCommand = false
 
     @Volatile
     private var isListeningNow = false
+
+    @Volatile
+    private var usingSherpa = false
 
     private var consecutiveErrors = 0
 
     private val _audioLevel = MutableStateFlow(0f)
     val audioLevel = _audioLevel.asStateFlow()
 
+    val sherpaEngine = SherpaWakeEngine(
+        context = context,
+        onWakeDetected = {
+            if (!running || pausedForLive) return@SherpaWakeEngine
+            mainHandler.post {
+                JarvisSoundFx.playWakeChime(prefs.jarvisSfxEnabled)
+                onWakePromptNeeded()
+            }
+        },
+        onBargeIn = {
+            mainHandler.post { onBargeIn() }
+        }
+    )
+
+    init {
+        scope.launch {
+            sherpaEngine.audioLevel.collect { lvl ->
+                if (usingSherpa && !pausedForSpeech && !pausedForLive && !awaitingCommand) {
+                    _audioLevel.value = lvl
+                }
+            }
+        }
+    }
+
     private val restartRunnable = Runnable {
-        if (running && !pausedForSpeech) {
-            beginListeningSession()
+        if (running && !pausedForSpeech && !pausedForLive) {
+            if (usingSherpa) {
+                if (awaitingCommand) beginCommandSpeechRecognizer()
+                else resumeSherpaMic()
+            } else {
+                beginCommandSpeechRecognizer()
+            }
         }
     }
 
     private val commandTimeoutRunnable = Runnable {
         if (awaitingCommand) {
             awaitingCommand = false
+            stopRecognizerQuietly()
+            if (running && !pausedForLive && usingSherpa) {
+                resumeSherpaMic()
+            }
             onVisualState(if (running) JarvisVisualState.WAKE_ARMED else JarvisVisualState.STANDBY)
         }
     }
 
     fun isRunning(): Boolean = running
 
+    fun isUsingSherpa(): Boolean = usingSherpa
+
     fun start(): Boolean {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
-        ) {
-            return false
-        }
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            return false
-        }
+        ) return false
+
         running = true
         pausedForSpeech = false
+        pausedForLive = false
         awaitingCommand = false
         consecutiveErrors = 0
+
+        if (prefs.useSherpaKws && sherpaEngine.isAvailable()) {
+            val started = sherpaEngine.start()
+            if (started) {
+                usingSherpa = true
+                sherpaEngine.setPausedForExternalMic(false)
+                mainHandler.post { onVisualState(JarvisVisualState.WAKE_ARMED) }
+                return true
+            }
+        }
+
+        // Fallback to SpeechRecognizer loop
+        usingSherpa = false
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) return false
         mainHandler.post {
             onVisualState(JarvisVisualState.WAKE_ARMED)
-            beginListeningSession()
+            beginCommandSpeechRecognizer()
         }
         return true
     }
@@ -91,18 +151,52 @@ class WakeWordEngine(
         mainHandler.post {
             pausedForSpeech = false
             awaitingCommand = true
+            sherpaEngine.setPausedForExternalMic(true)
             mainHandler.removeCallbacks(commandTimeoutRunnable)
             mainHandler.postDelayed(commandTimeoutRunnable, COMMAND_TIMEOUT_MS)
             JarvisSoundFx.playWakeChime(prefs.jarvisSfxEnabled)
             onVisualState(JarvisVisualState.COMMAND_LISTEN)
             stopRecognizerQuietly()
-            beginListeningSession()
+            mainHandler.postDelayed({ beginCommandSpeechRecognizer() }, if (usingSherpa) 90L else 0L)
+        }
+    }
+
+    fun pauseForLiveSession() {
+        pausedForLive = true
+        awaitingCommand = false
+        mainHandler.removeCallbacks(restartRunnable)
+        mainHandler.removeCallbacks(commandTimeoutRunnable)
+        sherpaEngine.setPausedForExternalMic(true)
+        mainHandler.post {
+            _audioLevel.value = 0f
+            stopRecognizerQuietly()
+        }
+    }
+
+    fun resumeAfterLiveSession() {
+        pausedForLive = false
+        pausedForSpeech = false
+        awaitingCommand = false
+        if (running) {
+            if (usingSherpa) {
+                resumeSherpaMic()
+                mainHandler.post { onVisualState(JarvisVisualState.WAKE_ARMED) }
+            } else {
+                scheduleRestart(220L)
+            }
+        } else {
+            mainHandler.post { onVisualState(JarvisVisualState.STANDBY) }
         }
     }
 
     fun pauseForSpeech() {
         pausedForSpeech = true
         mainHandler.removeCallbacks(restartRunnable)
+        if (usingSherpa) {
+            // Keep Sherpa running so "Jarvis" barge-in works while speaking!
+            sherpaEngine.setSpeechPlaying(true)
+            sherpaEngine.setPausedForExternalMic(false)
+        }
         mainHandler.post {
             _audioLevel.value = 0f
             stopRecognizerQuietly()
@@ -110,48 +204,67 @@ class WakeWordEngine(
     }
 
     fun resumeAfterSpeech(listenForFollowUp: Boolean = false) {
-        if (!running) {
-            if (listenForFollowUp) {
-                awaitingCommand = true
-                pausedForSpeech = false
-                mainHandler.postDelayed(commandTimeoutRunnable, COMMAND_TIMEOUT_MS)
-                mainHandler.post {
-                    onVisualState(JarvisVisualState.COMMAND_LISTEN)
-                    beginListeningSession()
-                }
-            }
-            return
-        }
+        if (pausedForLive) return
+        sherpaEngine.setSpeechPlaying(false)
         pausedForSpeech = false
+
         if (listenForFollowUp) {
             awaitingCommand = true
+            sherpaEngine.setPausedForExternalMic(true)
             mainHandler.removeCallbacks(commandTimeoutRunnable)
             mainHandler.postDelayed(commandTimeoutRunnable, COMMAND_TIMEOUT_MS)
             mainHandler.post { onVisualState(JarvisVisualState.COMMAND_LISTEN) }
-        } else {
-            mainHandler.post { onVisualState(JarvisVisualState.WAKE_ARMED) }
+            scheduleRestart(delayMs = 140L)
+            return
         }
-        scheduleRestart(delayMs = 280L)
+
+        awaitingCommand = false
+        if (!running) {
+            mainHandler.post { onVisualState(JarvisVisualState.STANDBY) }
+            return
+        }
+
+        mainHandler.post { onVisualState(JarvisVisualState.WAKE_ARMED) }
+        if (usingSherpa) {
+            resumeSherpaMic()
+        } else {
+            scheduleRestart(delayMs = 200L)
+        }
     }
 
     fun stop() {
         running = false
         pausedForSpeech = false
+        pausedForLive = false
         awaitingCommand = false
+        usingSherpa = false
         mainHandler.removeCallbacks(restartRunnable)
         mainHandler.removeCallbacks(commandTimeoutRunnable)
+        sherpaEngine.stop()
         mainHandler.post {
             _audioLevel.value = 0f
             stopRecognizerQuietly()
+            destroyRecognizer()
             onVisualState(JarvisVisualState.STANDBY)
         }
     }
 
-    private fun beginListeningSession() {
-        if (pausedForSpeech || (!running && !awaitingCommand)) return
+    private fun resumeSherpaMic() {
+        stopRecognizerQuietly()
+        sherpaEngine.setSpeechPlaying(false)
+        sherpaEngine.setPausedForExternalMic(false)
+        if (!sherpaEngine.isRunning() && running && !pausedForLive) {
+            sherpaEngine.start()
+        }
+    }
+
+    private fun beginCommandSpeechRecognizer() {
+        if (pausedForLive || (!running && !awaitingCommand)) return
+        if (pausedForSpeech && !awaitingCommand) return
         if (isListeningNow) return
 
         try {
+            if (usingSherpa) sherpaEngine.setPausedForExternalMic(true)
             if (recognizer == null) {
                 recognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
                     setRecognitionListener(listener)
@@ -161,15 +274,12 @@ class WakeWordEngine(
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 750L)
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 550L)
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 200L)
                 val lang = prefs.voiceLangTag
-                if (lang.isNotBlank()) {
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
-                } else {
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
-                }
+                if (lang.isNotBlank()) putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
+                else putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
                 if (prefs.preferOfflineSpeech) {
                     putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                 }
@@ -180,7 +290,7 @@ class WakeWordEngine(
         } catch (_: Throwable) {
             isListeningNow = false
             destroyRecognizer()
-            scheduleRestart(700L)
+            if (usingSherpa) resumeSherpaMic() else scheduleRestart(700L)
         }
     }
 
@@ -197,7 +307,7 @@ class WakeWordEngine(
 
     private fun scheduleRestart(delayMs: Long) {
         mainHandler.removeCallbacks(restartRunnable)
-        if (running && !pausedForSpeech) {
+        if ((running || awaitingCommand) && !pausedForLive) {
             mainHandler.postDelayed(restartRunnable, delayMs)
         }
     }
@@ -210,8 +320,7 @@ class WakeWordEngine(
         override fun onBeginningOfSpeech() {}
 
         override fun onRmsChanged(rmsdB: Float) {
-            val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
-            _audioLevel.value = normalized
+            _audioLevel.value = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
         }
 
         override fun onBufferReceived(buffer: ByteArray?) {}
@@ -224,7 +333,7 @@ class WakeWordEngine(
         override fun onError(error: Int) {
             isListeningNow = false
             _audioLevel.value = 0f
-            if (pausedForSpeech) return
+            if (pausedForLive) return
 
             if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                 running = false
@@ -239,17 +348,23 @@ class WakeWordEngine(
                 destroyRecognizer()
             }
 
+            if (awaitingCommand) {
+                awaitingCommand = false
+                mainHandler.removeCallbacks(commandTimeoutRunnable)
+                if (usingSherpa && running) {
+                    resumeSherpaMic()
+                    onVisualState(JarvisVisualState.WAKE_ARMED)
+                    return
+                }
+            }
+
             consecutiveErrors = (consecutiveErrors + 1).coerceAtMost(6)
             val delay = when (error) {
-                SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 80L
+                SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 100L
                 SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> 1200L
                 else -> (250L * consecutiveErrors).coerceAtMost(2000L)
             }
-            if (awaitingCommand && (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)) {
-                awaitingCommand = false
-                mainHandler.removeCallbacks(commandTimeoutRunnable)
-            }
-            scheduleRestart(delay)
+            if (!usingSherpa) scheduleRestart(delay)
         }
 
         override fun onResults(results: Bundle?) {
@@ -260,7 +375,13 @@ class WakeWordEngine(
             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
             val heard = matches.firstOrNull()?.trim().orEmpty()
             if (heard.isEmpty()) {
-                scheduleRestart(80L)
+                if (usingSherpa && running) {
+                    awaitingCommand = false
+                    resumeSherpaMic()
+                    onVisualState(JarvisVisualState.WAKE_ARMED)
+                } else {
+                    scheduleRestart(100L)
+                }
                 return
             }
 
@@ -269,6 +390,7 @@ class WakeWordEngine(
                 mainHandler.removeCallbacks(commandTimeoutRunnable)
                 val clean = stripWakePhrase(heard).ifBlank { heard }
                 JarvisSoundFx.playAckChime(prefs.jarvisSfxEnabled)
+                if (usingSherpa && running) resumeSherpaMic()
                 onCommandCaptured(clean)
                 if (!running) {
                     destroyRecognizer()
@@ -277,14 +399,14 @@ class WakeWordEngine(
                 return
             }
 
+            // Fallback SpeechRecognizer continuous wake detection
             val wakeMatch = matches.firstNotNullOfOrNull { extractAfterWakeWord(it) }
             if (wakeMatch != null) {
                 val (commandAfterWake) = wakeMatch
+                JarvisSoundFx.playWakeChime(prefs.jarvisSfxEnabled)
                 if (commandAfterWake.isNotBlank()) {
-                    JarvisSoundFx.playWakeChime(prefs.jarvisSfxEnabled)
                     onCommandCaptured(commandAfterWake)
                 } else {
-                    JarvisSoundFx.playWakeChime(prefs.jarvisSfxEnabled)
                     pauseForSpeech()
                     onWakePromptNeeded()
                 }
@@ -295,9 +417,8 @@ class WakeWordEngine(
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
-            if (awaitingCommand || pausedForSpeech) return
+            if (awaitingCommand || pausedForSpeech || pausedForLive || usingSherpa) return
             val partials = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-            // Wake immediately on exact bare wake word without waiting for long silence!
             val exactBareHit = partials.any { p ->
                 val clean = p.lowercase(Locale.ROOT).trim(' ', ',', '.', '!', '?')
                 wakePhrases().any { clean == it }
@@ -308,10 +429,6 @@ class WakeWordEngine(
                 JarvisSoundFx.playWakeChime(prefs.jarvisSfxEnabled)
                 pauseForSpeech()
                 onWakePromptNeeded()
-                return
-            }
-            if (partials.any { hasWakePhrase(it) }) {
-                onVisualState(JarvisVisualState.COMMAND_LISTEN)
             }
         }
 
@@ -326,14 +443,8 @@ class WakeWordEngine(
         return if (custom.isNotEmpty()) custom else DEFAULT_WAKE_PHRASES
     }
 
-    private fun hasWakePhrase(text: String): Boolean {
-        val lower = text.lowercase(Locale.ROOT)
-        return wakePhrases().any { lower.contains(it) }
-    }
-
     private fun extractAfterWakeWord(raw: String): Pair<String, String>? {
         val lower = raw.lowercase(Locale.ROOT).trim()
-        // Check longer phrases first ("hey jarvis" before "jarvis")
         val phrases = wakePhrases().sortedByDescending { it.length }
         for (p in phrases) {
             val idx = lower.indexOf(p)
@@ -346,19 +457,19 @@ class WakeWordEngine(
         return null
     }
 
-    private fun stripWakePhrase(raw: String): String {
-        val extracted = extractAfterWakeWord(raw)
-        return extracted?.first ?: raw.trim()
-    }
+    private fun stripWakePhrase(raw: String): String =
+        extractAfterWakeWord(raw)?.first ?: raw.trim()
 
     companion object {
         const val COMMAND_TIMEOUT_MS = 9_000L
         val DEFAULT_WAKE_PHRASES = listOf(
             "hey jarvis",
+            "okay jarvis",
             "ok jarvis",
             "hello jarvis",
             "sun jarvis",
             "utho jarvis",
+            "jarvice",
             "jarvis",
             "hey muse",
             "muse",

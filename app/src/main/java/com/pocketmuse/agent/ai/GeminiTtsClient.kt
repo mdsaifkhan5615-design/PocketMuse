@@ -51,7 +51,7 @@ class GeminiTtsClient(
             onDone()
             return
         }
-        val voice = prefs.geminiTtsVoice.ifBlank { "Charon" }
+        val voice = prefs.geminiTtsVoice.ifBlank { "Puck" }
         val cacheFile = File(cacheDir, "${sha256("$voice|$clean")}.wav")
 
         val audioFile = if (cacheFile.exists() && cacheFile.length() > 1000L) {
@@ -125,7 +125,7 @@ class GeminiTtsClient(
                     .put("text", text)
                     .put(
                         "speechMetadata",
-                        JSONObject().put("style", "calm, crisp, confident, natural human AI assistant")
+                        JSONObject().put("style", "friendly, warm, upbeat, fast natural conversational assistant")
                     )
                 val payload = JSONObject()
                     .put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(part))))
@@ -241,12 +241,12 @@ class GeminiTtsClient(
 
     companion object {
         val VOICE_OPTIONS = listOf(
-            "Charon" to "Charon (Calm JARVIS Male)",
-            "Orus" to "Orus (Firm Deep Male)",
+            "Puck" to "Puck (Friendly & Fast Male • Default)",
+            "Charon" to "Charon (Calm Deep Male)",
+            "Orus" to "Orus (Firm Crisp Male)",
             "Iapetus" to "Iapetus (Clear Male)",
             "Algieba" to "Algieba (Smooth Male)",
-            "Puck" to "Puck (Upbeat Male)",
-            "Kore" to "Kore (Crisp Female)",
+            "Kore" to "Kore (Crisp Friendly Female)",
             "Sulafat" to "Sulafat (Warm Female)"
         )
     }

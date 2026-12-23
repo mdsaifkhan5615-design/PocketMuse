@@ -5,6 +5,7 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.pocketmuse.agent.ai.EmbeddedLocalLlm
 import com.pocketmuse.agent.ai.FreeLlmRouter
+import com.pocketmuse.agent.ai.GeminiLiveClient
 import com.pocketmuse.agent.ai.GeminiTtsClient
 import com.pocketmuse.agent.ai.LocalCommandEngine
 import com.pocketmuse.agent.data.AgentAction
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.Locale
@@ -38,13 +40,18 @@ class AgentEngine(
     val memoryStore: MemoryStore,
     val taskScheduler: TaskScheduler
 ) {
-    val controller = DeviceController(context, memoryStore, taskScheduler)
+    val liveData = LiveDataTools(context, prefs)
+    val controller = DeviceController(context, prefs, memoryStore, taskScheduler, liveData)
     val llmRouter = FreeLlmRouter(prefs)
     val embeddedLlm = EmbeddedLocalLlm(context, prefs)
     val geminiTts = GeminiTtsClient(context, prefs)
+    val selfImprover = SelfImprovementEngine(context, prefs, memoryStore)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val pendingApprovals = ConcurrentHashMap<String, PendingApproval>()
+
+    @Volatile
+    private var latestApprovalId: String? = null
 
     private val _events = MutableSharedFlow<Unit>(extraBufferCapacity = 32)
     val events = _events.asSharedFlow()
@@ -52,11 +59,33 @@ class AgentEngine(
     private val _visualState = MutableStateFlow(JarvisVisualState.STANDBY)
     val visualState = _visualState.asStateFlow()
 
+    private val _activeAudioLevel = MutableStateFlow(0f)
+    val activeAudioLevel = _activeAudioLevel.asStateFlow()
+
     @Volatile
     private var tts: TextToSpeech? = null
 
     @Volatile
     private var pendingFollowUpListen = false
+
+    val geminiLive = GeminiLiveClient(
+        context = context,
+        prefs = prefs,
+        onToolCall = { name, args -> executeLiveToolCall(name, args) },
+        onTranscript = { isUser, text ->
+            appendMessage(
+                ChatMessage(
+                    sender = if (isUser) MessageSender.USER else MessageSender.AGENT,
+                    text = text,
+                    sourceBadge = if (isUser) "" else "LIVE VOICE"
+                )
+            )
+        },
+        onVisualState = { st -> _visualState.value = st },
+        onSessionClosed = {
+            wakeEngine.resumeAfterLiveSession()
+        }
+    )
 
     val wakeEngine: WakeWordEngine = WakeWordEngine(
         context = context,
@@ -65,16 +94,26 @@ class AgentEngine(
             submitUserMessage(spoken, fromBackground = true)
         },
         onWakePromptNeeded = {
-            val greet = listOf("Yes Boss, hukam karein?", "Ji sir, sun raha hoon.", "Online and ready, sir.").random()
-            _visualState.value = JarvisVisualState.SPEAKING
-            speakText(greet, force = true, followUpListen = true)
+            handleWakeTriggered()
+        },
+        onBargeIn = {
+            stopSpeaking()
+            if (geminiLive.isActive()) geminiLive.stopSession()
+            _visualState.value = JarvisVisualState.COMMAND_LISTEN
+            wakeEngine.triggerManualCommandListen()
         },
         onVisualState = { st ->
-            _visualState.value = st
+            if (!geminiLive.isActive()) _visualState.value = st
         }
     )
 
     init {
+        selfImprover.scheduleNightlyWorker()
+        scope.launch {
+            combine(wakeEngine.audioLevel, geminiLive.audioLevel) { w, l ->
+                if (geminiLive.isActive()) l else w
+            }.collect { _activeAudioLevel.value = it }
+        }
         if (memoryStore.loadMessages().isEmpty()) {
             appendMessage(
                 ChatMessage(
@@ -86,9 +125,63 @@ class AgentEngine(
         }
     }
 
+    /**
+     * Triggered when user taps Orb, Floating Orb, or says "Jarvis".
+     * Uses real-time full-duplex Gemini Live WebSocket when configured, else fast offline wake listen!
+     */
+    fun activateJarvisVoice() {
+        stopSpeaking()
+        if (geminiLive.isActive()) {
+            geminiLive.stopSession()
+            return
+        }
+        if (geminiLive.canUseLive()) {
+            wakeEngine.pauseForLiveSession()
+            val ok = geminiLive.startSession()
+            if (ok) {
+                JarvisSoundFx.playWakeChime(prefs.jarvisSfxEnabled)
+                return
+            }
+            wakeEngine.resumeAfterLiveSession()
+        }
+        wakeEngine.triggerManualCommandListen()
+    }
+
+    private fun handleWakeTriggered() {
+        stopSpeaking()
+        // If Gemini Live is ready, jump straight into zero-latency full-duplex conversation!
+        if (geminiLive.canUseLive() && !geminiLive.isActive()) {
+            wakeEngine.pauseForLiveSession()
+            if (geminiLive.startSession()) {
+                return
+            }
+            wakeEngine.resumeAfterLiveSession()
+        }
+        val greet = listOf("Ji Boss, bolen!", "Yes Boss, sun raha hoon!", "Haan ji, hukam karein!").random()
+        _visualState.value = JarvisVisualState.SPEAKING
+        speakText(greet, force = true, followUpListen = true)
+    }
+
     fun submitUserMessage(text: String, fromBackground: Boolean = false) {
         val clean = text.trim()
         if (clean.isEmpty()) return
+
+        // Handle Voice-Only Confirmation ("Haan" / "Cancel") if approval is waiting
+        val pendingId = latestApprovalId
+        if (prefs.voiceConfirmEnabled && pendingId != null && pendingApprovals.containsKey(pendingId)) {
+            val lower = clean.lowercase(Locale.ROOT)
+            val isYes = lower in listOf("haan", "han", "yes", "ok", "okay", "confirm", "bhejo", "laga do", "kar do", "do it", "approve", "jee", "ji")
+            val isNo = lower in listOf("nahi", "nai", "no", "cancel", "ruko", "stop", "mat karo", "abort", "nahin")
+            if (isYes) {
+                appendMessage(ChatMessage(sender = MessageSender.USER, text = clean))
+                resolveApproval(pendingId, approved = true)
+                return
+            } else if (isNo) {
+                appendMessage(ChatMessage(sender = MessageSender.USER, text = clean))
+                resolveApproval(pendingId, approved = false)
+                return
+            }
+        }
 
         appendMessage(ChatMessage(sender = MessageSender.USER, text = clean))
         scope.launch {
@@ -107,7 +200,7 @@ class AgentEngine(
                         sourceBadge = "BG TASK"
                     )
                 )
-                AgentForegroundService.postAlert(context, "PocketMuse Reminder", msg)
+                AgentForegroundService.postAlert(context, "Jarvis Reminder", msg)
                 speakIfEnabled(msg)
             } else {
                 appendMessage(
@@ -122,44 +215,91 @@ class AgentEngine(
         }
     }
 
+    private suspend fun executeLiveToolCall(name: String, args: JSONObject): String {
+        val t0 = System.currentTimeMillis()
+        val actionType = when (name) {
+            "call_contact" -> "call"
+            "scroll_screen" -> "scroll"
+            else -> name
+        }
+        val action = AgentAction(actionType, args, "Gemini Live tool")
+        if (prefs.safetyGateEnabled && DeviceController.requiresApproval(action)) {
+            requestApproval(action, "Live voice: $name", 0, "LIVE VOICE", fromBackground = true)
+            return "Safety approval requested. Tell the user briefly to say Haan to confirm or Cancel to abort."
+        }
+        val result = controller.execute(action)
+        val ok = !result.contains("error", true) && !result.contains("nahi mili", true)
+        selfImprover.recordExecution(name, action, "LIVE VOICE", System.currentTimeMillis() - t0, ok, result)
+        return result
+    }
+
     private suspend fun runGoal(userGoal: String, fromBackground: Boolean) {
-        // Phase 1: Try instant zero-cost offline command parser first in AUTO / OFFLINE_ONLY / LOCAL_LLM modes
+        val t0 = System.currentTimeMillis()
+
+        // Tier 0A: Self-Learned Instant Shortcut (<15ms, zero AI call!)
+        val learned = selfImprover.lookupPromotedShortcut(userGoal)
+        if (learned != null) {
+            executeDirectAction(userGoal, learned, "LEARNED", t0, fromBackground)
+            return
+        }
+
+        // Tier 0B: Instant zero-cost offline command parser + live free data tools (weather/news/time/date)
         if (prefs.brainMode != BrainMode.ONLINE_ONLY) {
             val quick = LocalCommandEngine.parse(userGoal)
             if (quick != null) {
                 if (quick.type == "done") {
                     val reply = quick.params.optString("reply")
                     appendMessage(ChatMessage(sender = MessageSender.AGENT, text = reply, sourceBadge = "OFFLINE"))
+                    selfImprover.recordExecution(userGoal, quick, "OFFLINE", System.currentTimeMillis() - t0, true, reply)
                     speakIfEnabled(reply)
                     return
                 }
-                if (prefs.safetyGateEnabled && DeviceController.requiresApproval(quick)) {
-                    requestApproval(quick, userGoal, 0, "OFFLINE", fromBackground)
+                if (quick.type == "self_review") {
+                    val report = selfImprover.runNightlyReview()
+                    appendMessage(ChatMessage(sender = MessageSender.AGENT, text = report, sourceBadge = "SELF-AI"))
+                    speakIfEnabled(report)
                     return
                 }
-                val result = controller.execute(quick)
-                prefs.lastActiveSource = "OFFLINE"
-                appendMessage(ChatMessage(sender = MessageSender.AGENT, text = result, sourceBadge = "OFFLINE"))
-                if (fromBackground) AgentForegroundService.postAlert(context, "PocketMuse Task", result)
-                speakIfEnabled(result)
+                executeDirectAction(userGoal, quick, "OFFLINE", t0, fromBackground)
                 return
             }
         }
 
-        // Phase 2: In OFFLINE_ONLY mode, use built-in LiteRT-LM model if downloaded
+        // Tier 1: OFFLINE_ONLY built-in LiteRT-LM model (Qwen3 0.6B / 1.7B)
         if (prefs.brainMode == BrainMode.OFFLINE_ONLY) {
             if (embeddedLlm.isModelDownloaded()) {
-                runLlmLoop(userGoal, maxSteps = 3, fromBackground = fromBackground, lastObservation = null, forceEmbeddedOnly = true)
+                runLlmLoop(userGoal, maxSteps = 3, fromBackground = fromBackground, lastObservation = null, forceEmbeddedOnly = true, startedMs = t0)
             } else {
-                val msg = "Offline Local AI model abhi download nahi hua, sir.\nLocal / AI tab mein upar 'Download Model' dabayein (~328 MB ek baar) — phir internet ke bina poori AI chat aur control chalega!"
+                val msg = "Offline Local AI model abhi download nahi hua, Boss. Local / AI tab se Qwen3 0.6B ya 1.7B download karein!"
                 appendMessage(ChatMessage(sender = MessageSender.AGENT, text = msg, sourceBadge = "OFFLINE"))
                 speakIfEnabled(msg)
             }
             return
         }
 
-        // Phase 3: Multi-step Observe → Think → Act loop via Embedded Local AI and/or Free APIs
-        runLlmLoop(userGoal, maxSteps = 5, fromBackground = fromBackground, lastObservation = null, forceEmbeddedOnly = false)
+        // Tier 2: Multi-step AI loop (Online Free APIs / Embedded Local AI fallback)
+        runLlmLoop(userGoal, maxSteps = 5, fromBackground = fromBackground, lastObservation = null, forceEmbeddedOnly = false, startedMs = t0)
+    }
+
+    private suspend fun executeDirectAction(
+        userGoal: String,
+        action: AgentAction,
+        sourceBadge: String,
+        startedMs: Long,
+        fromBackground: Boolean
+    ) {
+        if (prefs.safetyGateEnabled && DeviceController.requiresApproval(action)) {
+            requestApproval(action, userGoal, 0, sourceBadge, fromBackground)
+            return
+        }
+        val result = controller.execute(action)
+        val ok = !result.contains("error", true) && !result.contains("nahi mili", true) && !result.contains("fail", true)
+        val badge = if (action.type in listOf("get_weather", "get_news")) "LIVE FREE" else sourceBadge
+        prefs.lastActiveSource = badge
+        selfImprover.recordExecution(userGoal, action, badge, System.currentTimeMillis() - startedMs, ok, result)
+        appendMessage(ChatMessage(sender = MessageSender.AGENT, text = result, sourceBadge = badge))
+        if (fromBackground) AgentForegroundService.postAlert(context, "Jarvis", result)
+        speakIfEnabled(result)
     }
 
     private suspend fun runLlmLoop(
@@ -167,7 +307,8 @@ class AgentEngine(
         maxSteps: Int,
         fromBackground: Boolean,
         lastObservation: String?,
-        forceEmbeddedOnly: Boolean = false
+        forceEmbeddedOnly: Boolean = false,
+        startedMs: Long = System.currentTimeMillis()
     ) {
         _visualState.value = JarvisVisualState.THINKING
         val scratchpad = mutableListOf<String>()
@@ -205,10 +346,11 @@ class AgentEngine(
             if (llmResult.isFailure) {
                 val err = llmResult.exceptionOrNull()?.message ?: "connection error"
                 val fallback = if (prefs.hasAnyOnlineKey() || prefs.localServerEnabled || embeddedLlm.isModelDownloaded()) {
-                    "AI engine abhi unavailable hai ($err). Offline quick commands abhi bhi kaam karenge."
+                    "AI engine abhi unavailable hai ($err). Offline commands (call, time, torch, Antigravity) abhi bhi kaam karenge."
                 } else {
-                    "Sir, abhi Local AI model downloaded nahi hai aur na free API key set hai. Local / AI tab khol kar Qwen3 model download karein ya free API key add karein."
+                    "Boss, abhi na Gemini key set hai aur na Local AI downloaded hai. Local / AI tab khol kar free Gemini key lagayein (instant live voice ke liye) ya Qwen3 model download karein."
                 }
+                selfImprover.recordExecution(goal, null, "ERROR", System.currentTimeMillis() - startedMs, false, err)
                 appendMessage(ChatMessage(sender = MessageSender.AGENT, text = fallback, sourceBadge = "OFFLINE"))
                 speakIfEnabled(fallback)
                 return
@@ -219,6 +361,7 @@ class AgentEngine(
 
             if (action.type == "done" || action.type == "ask_user") {
                 val reply = action.params.optString("reply", action.params.optString("question", resp.text))
+                selfImprover.recordExecution(goal, action, resp.sourceName, System.currentTimeMillis() - startedMs, true, reply)
                 appendMessage(ChatMessage(sender = MessageSender.AGENT, text = reply, sourceBadge = resp.sourceName))
                 if (fromBackground) AgentForegroundService.postAlert(context, "J.A.R.V.I.S.", reply)
                 speakIfEnabled(reply)
@@ -232,14 +375,14 @@ class AgentEngine(
 
             val observation = controller.execute(action)
             scratchpad.add("Step $step: action=${action.type} result=${observation.take(350)}")
+            selfImprover.recordExecution(goal, action, resp.sourceName, System.currentTimeMillis() - startedMs, !observation.contains("fail", true), observation)
 
-            // Short settle delay after UI actions so screen updates before next observe
             if (action.type in listOf("open_app", "tap_text", "tap_xy", "scroll", "type_text", "global_action")) {
                 delay(650)
             }
         }
 
-        val summary = scratchpad.lastOrNull() ?: "Task complete, sir."
+        val summary = scratchpad.lastOrNull() ?: "Task complete, Boss."
         appendMessage(ChatMessage(sender = MessageSender.AGENT, text = summary, sourceBadge = prefs.lastActiveSource))
         speakIfEnabled(summary)
     }
@@ -255,20 +398,22 @@ class AgentEngine(
         val desc = DeviceController.describeForApproval(action)
         val pending = PendingApproval(id, desc, action, remainingSteps, originalGoal, sourceBadge)
         pendingApprovals[id] = pending
+        latestApprovalId = id
 
         _visualState.value = JarvisVisualState.APPROVAL
         JarvisSoundFx.playAlertChime(prefs.jarvisSfxEnabled)
 
+        val confirmHint = if (prefs.voiceConfirmEnabled) "\nBolein \"Haan\" (confirm) ya \"Cancel\"." else ""
         appendMessage(
             ChatMessage(
                 sender = MessageSender.APPROVAL,
-                text = "Approval chahiye (Safety Gate):\n$desc",
+                text = "Approval chahiye (Safety Gate):\n$desc$confirmHint",
                 sourceBadge = sourceBadge,
                 approvalId = id,
                 approvalResolved = false
             )
         )
-        speakIfEnabled("Sir, approval chahiye: $desc")
+        speakText("Boss, confirm karein: $desc. Haan bolun ya Cancel?", force = true, followUpListen = prefs.voiceConfirmEnabled)
         if (fromBackground) {
             AgentForegroundService.postApprovalAlert(context, id, desc)
         }
@@ -276,6 +421,7 @@ class AgentEngine(
 
     fun resolveApproval(approvalId: String, approved: Boolean) {
         val pending = pendingApprovals.remove(approvalId) ?: return
+        if (latestApprovalId == approvalId) latestApprovalId = null
         val updated = memoryStore.loadMessages().map { m ->
             if (m.approvalId == approvalId) m.copy(approvalResolved = true) else m
         }
@@ -286,15 +432,17 @@ class AgentEngine(
             appendMessage(
                 ChatMessage(
                     sender = MessageSender.SYSTEM,
-                    text = "Cancelled by user: ${pending.description}",
+                    text = "Cancelled: ${pending.description}",
                     sourceBadge = "SAFETY"
                 )
             )
+            speakIfEnabled("Cancel kar diya, Boss.")
             return
         }
 
         scope.launch {
             val result = controller.execute(pending.action)
+            selfImprover.recordExecution(pending.originalGoal, pending.action, pending.sourceBadge, 0L, true, result)
             appendMessage(
                 ChatMessage(
                     sender = MessageSender.AGENT,
@@ -312,60 +460,60 @@ class AgentEngine(
 
     private fun buildSystemPrompt(): String {
         val apps = controller.listInstalledApps().take(40).joinToString(", ") { it.first }
-        val notes = memoryStore.loadNotes().take(8).joinToString(" | ") { it.content }
+        val notes = memoryStore.loadNotes().take(6).joinToString(" | ") { it.content }
+        val aliases = memoryStore.loadAliases().take(10).joinToString(", ") { "${it.alias}=${it.target}" }
         return """
-            You are J.A.R.V.I.S. (PocketMuse), the user's loyal, sharp, calm personal AI assistant running on their HONOR 600 Android 16 phone.
-            Address the user respectfully as "Sir" or "Boss". Understand Roman Urdu, Urdu, and English.
-            Keep replies short, crisp, and natural for speaking aloud by voice (1-2 short sentences max when chatting).
-            ALWAYS respond with ONE valid JSON object only (no markdown fences, no extra text):
-            {"thought":"brief reason","action":"ACTION_NAME","params":{...}}
+            You are Jarvis (PocketMuse v2.0), the user's friendly, fast, sharp personal AI assistant on their HONOR 600 Android 16 phone in ${prefs.userCity}, UAE.
+            Understand Roman Urdu, Urdu, and English. Reply warmly and concisely (1-2 short sentences, great for spoken audio).
+            ALWAYS respond with ONE valid JSON object only (no markdown fences):
+            {"thought":"brief","action":"ACTION_NAME","params":{...}}
 
-            Available actions:
-            - open_app: {"app_name":"YouTube"}
+            Actions:
+            - open_app: {"app_name":"Antigravity|YouTube|WhatsApp|..."}
+            - antigravity_prompt: {"prompt":"text to send in Antigravity app"}
+            - get_time_date: {"mode":"time|date|both"}
+            - get_weather: {"city":"optional","rain_focus":true|false}
+            - get_news: {"topic":"optional"}
+            - save_alias: {"alias":"Ammi","target":"+971... or contact name"}
             - open_url: {"url":"https://..."}
             - open_settings: {"section":"wifi|bluetooth|hotspot|airplane|display|location|sound|battery|accessibility|main"}
             - flashlight: {"enabled":true|false}
             - volume: {"mode":"up|down|mute|max|status"}
             - set_alarm: {"hour":7,"minute":30,"message":"Wake up"}
             - set_timer: {"seconds":300,"message":"Tea"}
-            - call: {"target":"Ali or number"}
+            - call: {"target":"Ali or alias","speaker":true}
             - send_sms: {"number":"+971...","message":"text"}
             - device_status: {}
             - read_notifications: {}
             - reply_notification: {"sender":"name","message":"text"}
             - save_note: {"content":"text"}
             - list_notes: {}
-            - schedule_task: {"title":"reminder text","command":"speak:reminder text or natural command","delay_minutes":10,"repeat_minutes":0}
+            - schedule_task: {"title":"reminder","command":"speak:reminder","delay_minutes":10,"repeat_minutes":0}
             - list_tasks: {}
             - read_screen: {}
-            - tap_text: {"text":"button label"}
-            - tap_xy: {"x":540,"y":1200}
+            - tap_text: {"text":"label"}
             - type_text: {"text":"hello"}
             - scroll: {"direction":"down|up"}
             - global_action: {"name":"back|home|recents|notifications|quick_settings|screenshot"}
-            - done: {"reply":"final answer to user"}
+            - done: {"reply":"short friendly spoken reply"}
 
-            If the user only asks a question, answer directly using {"thought":"answer","action":"done","params":{"reply":"..."}}.
-            Installed apps sample: $apps
-            User saved notes: ${notes.ifBlank { "none" }}
+            Installed apps: $apps
+            Contact aliases: ${aliases.ifBlank { "none" }}
+            Saved notes: ${notes.ifBlank { "none" }}
         """.trimIndent()
     }
 
     private fun buildStepPrompt(goal: String, scratchpad: List<String>, step: Int, maxSteps: Int): String {
         val screen = if (AgentAccessibilityService.isConnected()) {
-            AgentAccessibilityService.instance?.dumpScreenSummary(25).orEmpty()
+            AgentAccessibilityService.instance?.dumpScreenSummary(22).orEmpty()
         } else {
-            "Accessibility OFF (screen tree unavailable)"
+            "Accessibility OFF"
         }
         return buildString {
-            appendLine("User request: $goal")
-            appendLine("Step $step/$maxSteps")
-            if (scratchpad.isNotEmpty()) {
-                appendLine("History:")
-                scratchpad.forEach { appendLine("- $it") }
-            }
-            appendLine("Current screen:\n$screen")
-            appendLine("Respond with ONE JSON action object.")
+            appendLine("User: $goal (Step $step/$maxSteps)")
+            if (scratchpad.isNotEmpty()) scratchpad.forEach { appendLine("- $it") }
+            appendLine("Screen:\n$screen")
+            appendLine("One JSON object only.")
         }
     }
 
@@ -401,7 +549,7 @@ class AgentEngine(
         appendMessage(
             ChatMessage(
                 sender = MessageSender.AGENT,
-                text = "Memory log cleared, sir. Hukam karein — main sun raha hoon.",
+                text = "Chat clear ho gayi Boss. Hukam karein — main sun raha hoon!",
                 sourceBadge = "J.A.R.V.I.S."
             )
         )
@@ -409,9 +557,9 @@ class AgentEngine(
 
     fun testJarvisVoice() {
         val sample = if (prefs.voiceLangTag == "ur-PK") {
-            "Assalam o alaikum Boss. Main ready hoon, hukam karein."
+            "Assalam o alaikum Boss! Jarvis ready hai, batayein kya karna hai?"
         } else {
-            "Hey Boss, Jarvis systems are online. What can I do for you?"
+            "Hey Boss! Jarvis is online and ready. Fast and friendly, just how you like it!"
         }
         speakText(sample, force = true)
     }
@@ -445,15 +593,16 @@ class AgentEngine(
     fun stopSpeaking() {
         geminiTts.stop()
         runCatching { tts?.stop() }
+        wakeEngine.sherpaEngine.setSpeechPlaying(false)
     }
 
     private fun buildFastLocalPrompt(): String =
-        "You are Jarvis on an Android phone. Reply in 1 short sentence (Roman Urdu or English). " +
-            "For phone actions output JSON only: {\"action\":\"open_app|flashlight|volume|device_status|read_notifications|save_note|done\",\"params\":{...}}. " +
-            "For normal chat reply directly in plain short text."
+        "You are Jarvis, friendly and fast. Reply in 1 short sentence (Roman Urdu or English). " +
+            "For phone actions output JSON only: {\"action\":\"open_app|flashlight|volume|device_status|read_notifications|save_note|done\",\"params\":{...}}."
 
     private fun speakIfEnabled(text: String) {
         if (!prefs.voiceReplyEnabled) return
+        if (geminiLive.isActive()) return
         speakText(text, force = false, followUpListen = false)
     }
 
@@ -472,7 +621,6 @@ class AgentEngine(
         wakeEngine.pauseForSpeech()
         _visualState.value = JarvisVisualState.SPEAKING
 
-        // 1. Studio-quality FREE neural voice (Gemini 3.8 Flash-Lite TTS) when key is set
         if (geminiTts.canUseCloudTts()) {
             scope.launch {
                 geminiTts.speak(
@@ -484,7 +632,6 @@ class AgentEngine(
                         wakeEngine.resumeAfterSpeech(nextFollow)
                     },
                     onError = {
-                        // Smooth instant fallback to offline Android TTS
                         speakWithAndroidTts(spoken, followUpListen)
                     }
                 )
@@ -492,7 +639,6 @@ class AgentEngine(
             return
         }
 
-        // 2. Clean offline Android TTS fallback
         speakWithAndroidTts(spoken, followUpListen)
     }
 
@@ -543,11 +689,9 @@ class AgentEngine(
     }
 
     private fun applyJarvisVoiceTuning(engine: TextToSpeech, sampleText: String) {
-        // Keep natural pitch (1.0f default) — lowering to 0.90f caused muddy robotic distortion!
         engine.setPitch(prefs.voicePitch)
         engine.setSpeechRate(prefs.voiceRate)
 
-        // 1. Honor explicit user-selected offline voice if still installed
         val pickedName = prefs.offlineVoiceName
         if (pickedName.isNotBlank()) {
             val match = runCatching { engine.voices?.firstOrNull { it.name == pickedName } }.getOrNull()
@@ -557,10 +701,9 @@ class AgentEngine(
             }
         }
 
-        // 2. Auto-detect Urdu/Roman Urdu vs English so English voice doesn't butcher Urdu!
         val lower = sampleText.lowercase(Locale.ROOT)
         val looksUrdu = sampleText.any { it in '\u0600'..'\u06FF' } ||
-            listOf("hai", "hoon", "kar", "khol", "nahi", "abhi", "mera", "aap", "ji ", "hukam", "raha", "gaya", "chahiye", "kitni", "baad")
+            listOf("hai", "hoon", "kar", "khol", "nahi", "abhi", "mera", "aap", "ji ", "hukam", "raha", "gaya", "chahiye", "kitni", "baad", "barish", "mosam")
                 .count { lower.contains(it) } >= 2
 
         val preferredLocales = when {
@@ -579,7 +722,6 @@ class AgentEngine(
         }
         engine.setLanguage(chosenLocale)
 
-        // Pick the HIGHEST quality voice available for that language (prefer network/neural or high quality local!)
         runCatching {
             val best = engine.voices
                 ?.filter { it.locale.language == chosenLocale.language }
