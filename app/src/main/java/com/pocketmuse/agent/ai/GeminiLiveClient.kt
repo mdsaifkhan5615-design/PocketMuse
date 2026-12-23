@@ -30,17 +30,23 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.sqrt
 
 /**
- * Real-time, full-duplex, audio-to-audio J.A.R.V.I.S. voice engine using
- * Google Gemini Live API (BidiGenerateContent WebSocket, FREE tier with user's AI Studio key).
+ * Real-time, bidirectional audio-to-audio J.A.R.V.I.S. voice engine using
+ * Google Gemini Live API (BidiGenerateContent WebSocket, default `gemini-live-1`).
  *
- * Streams 16kHz PCM mic -> Gemini Live -> plays 24kHz HD PCM immediately (~300-500ms latency)
- * with native barge-in interruption and asynchronous phone tool calling.
+ * v2.0.2 Fixes:
+ * - Defaulted to `gemini-live-1` (fixes `gemini-3.8-live` no-reply bug)
+ * - Reports exact WebSocket error/close codes instead of failing silently
+ * - Triggers fallback to SpeechRecognizer if setup fails before speaking
+ * - Uses MIC fallback if VOICE_COMMUNICATION records silence on Honor ROMs
+ * - Handles both `turnComplete` and `generationComplete`
  */
 class GeminiLiveClient(
     private val context: Context,
     private val prefs: AppPrefs,
     private val onToolCall: suspend (name: String, args: JSONObject) -> String,
     private val onTranscript: (isUser: Boolean, text: String) -> Unit,
+    private val onStatusHint: (String) -> Unit,
+    private val onLiveErrorFallback: (String) -> Unit,
     private val onVisualState: (JarvisVisualState) -> Unit,
     private val onSessionClosed: () -> Unit
 ) {
@@ -59,6 +65,12 @@ class GeminiLiveClient(
 
     @Volatile
     private var setupReady = false
+
+    @Volatile
+    private var gotAnyServerOutput = false
+
+    @Volatile
+    private var userRequestedStop = false
 
     @Volatile
     private var micRecord: AudioRecord? = null
@@ -84,14 +96,21 @@ class GeminiLiveClient(
         if (!canUseLive()) return false
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
-        ) return false
+        ) {
+            onStatusHint("Mic permission missing!")
+            return false
+        }
 
         stopSession()
         active = true
         setupReady = false
+        gotAnyServerOutput = false
+        userRequestedStop = false
         transcriptBufferUser.clear()
         transcriptBufferAgent.clear()
+        val modelId = prefs.geminiLiveModel.ifBlank { AppPrefs.DEFAULT_GEMINI_LIVE_MODEL }
         onVisualState(JarvisVisualState.COMMAND_LISTEN)
+        onStatusHint("Connecting Live ($modelId)...")
 
         val apiKey = prefs.geminiApiKey.trim()
         val url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey"
@@ -101,10 +120,11 @@ class GeminiLiveClient(
 
         webSocket = wsClient.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                sendSetup(webSocket)
+                onStatusHint("Live WS open — setting up...")
+                sendSetup(webSocket, modelId)
                 if (!initialTextPrompt.isNullOrBlank()) {
                     scope.launch {
-                        kotlinx.coroutines.delay(350)
+                        kotlinx.coroutines.delay(400)
                         sendTextTurn(initialTextPrompt)
                     }
                 }
@@ -116,30 +136,39 @@ class GeminiLiveClient(
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 webSocket.close(1000, null)
+                if (!userRequestedStop && !setupReady) {
+                    val msg = "Live rejected ($code): ${reason.ifBlank { "check model/key" }}"
+                    onStatusHint(msg)
+                    finishInternal(fallbackReason = msg)
+                }
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                finishInternal()
+                val shouldFallback = !userRequestedStop && !gotAnyServerOutput && code != 1000
+                val msg = if (shouldFallback) "Live closed ($code): ${reason.ifBlank { "no reply" }}" else null
+                if (msg != null) onStatusHint(msg)
+                finishInternal(fallbackReason = msg)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                finishInternal()
+                val errDetail = response?.let { "HTTP ${it.code}" } ?: (t.message ?: "connection failed")
+                val msg = "Live error: $errDetail"
+                if (!userRequestedStop) onStatusHint(msg)
+                finishInternal(fallbackReason = if (!userRequestedStop && !gotAnyServerOutput) msg else null)
             }
         })
         return true
     }
 
-    private fun sendSetup(ws: WebSocket) {
-        val modelId = prefs.geminiLiveModel.ifBlank { AppPrefs.DEFAULT_GEMINI_LIVE_MODEL }
+    private fun sendSetup(ws: WebSocket, modelId: String) {
         val modelPath = if (modelId.startsWith("models/")) modelId else "models/$modelId"
         val voice = prefs.geminiTtsVoice.ifBlank { "Puck" }
 
         val systemText = """
             You are Jarvis, the user's friendly, fast, sharp personal AI assistant on their HONOR 600 Android 16 phone in ${prefs.userCity}, UAE.
             Talk in natural Roman Urdu / Urdu / English matching how the user speaks.
-            Keep every reply super concise (1-2 crisp sentences max), warm, friendly, and quick — like a smart real friend/JARVIS.
-            Always use the provided tools for phone actions, calls, Antigravity app, time, date, weather, rain, news, reminders, notifications, and screen control.
-            Never ask the user to tap the screen if you can perform the action directly.
+            Keep every reply concise (1-2 crisp sentences max), warm, friendly, and quick.
+            Use the provided tools for phone actions, calls, Antigravity app, time, date, weather, rain, news, reminders, notifications, and screen control.
         """.trimIndent()
 
         val setup = JSONObject()
@@ -193,7 +222,7 @@ class GeminiLiveClient(
                 JSONObject().put("app_name", strProp("App name e.g. Antigravity, YouTube, WhatsApp")), listOf("app_name")))
             .put(decl("antigravity_prompt", "Open the Antigravity app and type/submit a prompt using Accessibility.",
                 JSONObject().put("prompt", strProp("Prompt text to enter into Antigravity")), listOf("prompt")))
-            .put(decl("call_contact", "Call a contact name, alias (like Ammi/Bhai), or phone number (goes through Safety Gate).",
+            .put(decl("call_contact", "Call a contact name, alias (like Ammi/Bhai), or phone number.",
                 JSONObject().put("target", strProp("Contact name, alias, or number"))
                     .put("speaker", boolProp("Enable loudspeaker")), listOf("target")))
             .put(decl("flashlight", "Turn phone flashlight ON or OFF.",
@@ -227,15 +256,16 @@ class GeminiLiveClient(
             if (root.has("setupComplete")) {
                 setupReady = true
                 onVisualState(JarvisVisualState.COMMAND_LISTEN)
+                onStatusHint("LIVE READY — bolen Boss!")
                 startMicStreaming(ws)
                 return
             }
 
-            // Handle function calls asynchronously without freezing voice stream
             val toolCall = root.optJSONObject("toolCall")
             if (toolCall != null) {
                 val calls = toolCall.optJSONArray("functionCalls")
                 if (calls != null && calls.length() > 0) {
+                    gotAnyServerOutput = true
                     onVisualState(JarvisVisualState.THINKING)
                     scope.launch {
                         val responses = JSONArray()
@@ -277,12 +307,15 @@ class GeminiLiveClient(
             if (sc.optBoolean("interrupted", false)) {
                 flushAudioPlayback()
                 onVisualState(JarvisVisualState.COMMAND_LISTEN)
+                onStatusHint("Sun raha hoon Boss...")
             }
 
             sc.optJSONObject("inputTranscription")?.optString("text")?.takeIf { it.isNotEmpty() }?.let {
                 transcriptBufferUser.append(it)
+                onStatusHint("Aap: ${transcriptBufferUser.toString().takeLast(36)}")
             }
             sc.optJSONObject("outputTranscription")?.optString("text")?.takeIf { it.isNotEmpty() }?.let {
+                gotAnyServerOutput = true
                 transcriptBufferAgent.append(it)
             }
 
@@ -293,6 +326,7 @@ class GeminiLiveClient(
                     val mime = inline.optString("mimeType")
                     val b64 = inline.optString("data")
                     if (mime.contains("pcm", ignoreCase = true) && b64.isNotEmpty()) {
+                        gotAnyServerOutput = true
                         onVisualState(JarvisVisualState.SPEAKING)
                         val pcm = Base64.decode(b64, Base64.DEFAULT)
                         writePcmOut(pcm)
@@ -300,14 +334,17 @@ class GeminiLiveClient(
                 }
             }
 
-            if (sc.optBoolean("turnComplete", false)) {
+            if (sc.optBoolean("turnComplete", false) || sc.optBoolean("generationComplete", false)) {
                 val uText = transcriptBufferUser.toString().trim()
                 val aText = transcriptBufferAgent.toString().trim()
                 transcriptBufferUser.clear()
                 transcriptBufferAgent.clear()
                 if (uText.isNotEmpty()) onTranscript(true, uText)
                 if (aText.isNotEmpty()) onTranscript(false, aText)
-                if (active) onVisualState(JarvisVisualState.COMMAND_LISTEN)
+                if (active) {
+                    onVisualState(JarvisVisualState.COMMAND_LISTEN)
+                    onStatusHint("LIVE READY — bolen Boss!")
+                }
             }
         }
     }
@@ -338,27 +375,40 @@ class GeminiLiveClient(
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT
         )
-        if (minBuf <= 0) return
-        val rec = runCatching {
-            AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION, // Enables hardware AEC for true full-duplex!
-                INPUT_SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                (minBuf * 2).coerceAtLeast(INPUT_SAMPLE_RATE)
-            )
-        }.getOrNull() ?: return
-        if (rec.state != AudioRecord.STATE_INITIALIZED) {
-            runCatching { rec.release() }
+        if (minBuf <= 0) {
+            onStatusHint("AudioRecord unavailable!")
             return
         }
-        micRecord = rec
+        // Prefer standard MIC first — VOICE_COMMUNICATION can be muted/quiet on some Honor ROMs outside calls
+        val sources = listOf(MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+        var rec: AudioRecord? = null
+        for (src in sources) {
+            val candidate = runCatching {
+                AudioRecord(
+                    src,
+                    INPUT_SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    (minBuf * 2).coerceAtLeast(INPUT_SAMPLE_RATE)
+                )
+            }.getOrNull()
+            if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
+                rec = candidate
+                break
+            }
+            runCatching { candidate?.release() }
+        }
+        val activeRec = rec ?: run {
+            onStatusHint("Mic busy / failed to open!")
+            return
+        }
+        micRecord = activeRec
         micThread = Thread({
             val pcmBuf = ByteArray(3200) // 100ms chunks at 16kHz 16-bit mono
             try {
-                rec.startRecording()
+                activeRec.startRecording()
                 while (active && setupReady) {
-                    val n = rec.read(pcmBuf, 0, pcmBuf.size)
+                    val n = activeRec.read(pcmBuf, 0, pcmBuf.size)
                     if (n > 0) {
                         var sumSq = 0.0
                         val samples = n / 2
@@ -387,9 +437,9 @@ class GeminiLiveClient(
             } catch (_: Throwable) {
                 // ignore stop
             } finally {
-                runCatching { rec.stop() }
-                runCatching { rec.release() }
-                if (micRecord === rec) micRecord = null
+                runCatching { activeRec.stop() }
+                runCatching { activeRec.release() }
+                if (micRecord === activeRec) micRecord = null
                 _audioLevel.value = 0f
             }
         }, "gemini-live-mic").apply {
@@ -408,7 +458,7 @@ class GeminiLiveClient(
             val track = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )
@@ -440,15 +490,14 @@ class GeminiLiveClient(
     }
 
     fun stopSession() {
-        active = false
-        setupReady = false
+        userRequestedStop = true
         val ws = webSocket
         webSocket = null
         runCatching { ws?.close(1000, "user_stop") }
-        finishInternal()
+        finishInternal(fallbackReason = null)
     }
 
-    private fun finishInternal() {
+    private fun finishInternal(fallbackReason: String? = null) {
         val wasActive = active || audioTrack != null || micRecord != null
         active = false
         setupReady = false
@@ -460,7 +509,13 @@ class GeminiLiveClient(
         runCatching { audioTrack?.release() }
         audioTrack = null
         _audioLevel.value = 0f
-        if (wasActive) onSessionClosed()
+        if (wasActive) {
+            if (fallbackReason != null) {
+                onLiveErrorFallback(fallbackReason)
+            } else {
+                onSessionClosed()
+            }
+        }
     }
 
     companion object {

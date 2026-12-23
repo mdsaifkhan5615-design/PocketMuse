@@ -62,6 +62,9 @@ class AgentEngine(
     private val _activeAudioLevel = MutableStateFlow(0f)
     val activeAudioLevel = _activeAudioLevel.asStateFlow()
 
+    private val _liveStatusHint = MutableStateFlow("")
+    val liveStatusHint = _liveStatusHint.asStateFlow()
+
     @Volatile
     private var tts: TextToSpeech? = null
 
@@ -81,8 +84,24 @@ class AgentEngine(
                 )
             )
         },
+        onStatusHint = { hint ->
+            _liveStatusHint.value = hint
+        },
+        onLiveErrorFallback = { errMsg ->
+            _liveStatusHint.value = errMsg
+            appendMessage(
+                ChatMessage(
+                    sender = MessageSender.SYSTEM,
+                    text = "$errMsg — Speech Mic mode mein switch kar raha hoon.",
+                    sourceBadge = "VOICE"
+                )
+            )
+            wakeEngine.resumeAfterLiveSession()
+            wakeEngine.triggerManualCommandListen()
+        },
         onVisualState = { st -> _visualState.value = st },
         onSessionClosed = {
+            _liveStatusHint.value = ""
             wakeEngine.resumeAfterLiveSession()
         }
     )
@@ -113,6 +132,11 @@ class AgentEngine(
             combine(wakeEngine.audioLevel, geminiLive.audioLevel) { w, l ->
                 if (geminiLive.isActive()) l else w
             }.collect { _activeAudioLevel.value = it }
+        }
+        scope.launch {
+            wakeEngine.statusHint.collect { h ->
+                if (!geminiLive.isActive() && h.isNotBlank()) _liveStatusHint.value = h
+            }
         }
         if (memoryStore.loadMessages().isEmpty()) {
             appendMessage(

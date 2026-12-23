@@ -1070,9 +1070,9 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
                         android:background="@color/bg_surface"
-                        android:hint="gemini-3.8-live"
+                        android:hint="gemini-live-1"
                         android:padding="9dp"
-                        android:text="gemini-3.8-live"
+                        android:text="gemini-live-1"
                         android:textColor="@color/text_primary"
                         android:textColorHint="@color/text_secondary"
                         android:textSize="12sp" />

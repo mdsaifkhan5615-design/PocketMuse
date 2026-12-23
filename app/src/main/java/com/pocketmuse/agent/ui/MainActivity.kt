@@ -133,6 +133,16 @@ class MainActivity : AppCompatActivity() {
         }
 
         lifecycleScope.launch {
+            app.agentEngine.liveStatusHint.collect { hint ->
+                if (hint.isNotBlank()) {
+                    runOnUiThread {
+                        binding.tvJarvisHint.text = hint
+                    }
+                }
+            }
+        }
+
+        lifecycleScope.launch {
             app.agentEngine.embeddedLlm.uiState.collect { st ->
                 runOnUiThread {
                     binding.tvLocalAiStatus.text = "Status: ${st.detail}"
