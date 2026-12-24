@@ -15,6 +15,7 @@ import com.pocketmuse.agent.data.ChatMessage
 import com.pocketmuse.agent.data.MemoryStore
 import com.pocketmuse.agent.data.MessageSender
 import com.pocketmuse.agent.data.PendingApproval
+import com.pocketmuse.agent.data.SmartMemoryDb
 import com.pocketmuse.agent.services.AgentAccessibilityService
 import com.pocketmuse.agent.services.AgentForegroundService
 import com.pocketmuse.agent.services.WakeWordEngine
@@ -40,12 +41,13 @@ class AgentEngine(
     val memoryStore: MemoryStore,
     val taskScheduler: TaskScheduler
 ) {
+    val smartMemory = SmartMemoryDb(context)
     val liveData = LiveDataTools(context, prefs)
-    val controller = DeviceController(context, prefs, memoryStore, taskScheduler, liveData)
+    val controller = DeviceController(context, prefs, memoryStore, smartMemory, taskScheduler, liveData)
     val llmRouter = FreeLlmRouter(prefs)
     val embeddedLlm = EmbeddedLocalLlm(context, prefs)
     val geminiTts = GeminiTtsClient(context, prefs)
-    val selfImprover = SelfImprovementEngine(context, prefs, memoryStore)
+    val selfImprover = SelfImprovementEngine(context, prefs, memoryStore, smartMemory)
     val voiceMatch = VoiceMatchEngine(context, prefs)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -148,6 +150,17 @@ class AgentEngine(
         onVisualState = { st ->
             if (!geminiLive.isActive()) _visualState.value = st
         }
+    )
+
+    val troubleshooter = Troubleshooter(
+        context = context,
+        prefs = prefs,
+        smartMemory = smartMemory,
+        voiceMatch = voiceMatch,
+        llmRouter = llmRouter,
+        geminiLive = geminiLive,
+        wakeEngine = wakeEngine,
+        selfImprover = selfImprover
     )
 
     init {
@@ -493,6 +506,13 @@ class AgentEngine(
         }
 
         // Tier 2: Multi-step AI tool loop (only for phone/app/screen actions or fallback)
+        val lowerGoal = userGoal.lowercase(Locale.ROOT)
+        if (listOf("research", "search", "dhoondho", "website", "news", "khabar", "kya hai", "check").any { lowerGoal.contains(it) }) {
+            _liveStatusHint.value = "Theek hai Boss, check kar raha hoon..."
+            if (prefs.voiceReplyEnabled) {
+                speakText("Theek hai Boss, main check kar ke batata hoon.", force = false, followUpListen = false)
+            }
+        }
         runLlmLoop(userGoal, maxSteps = 3, fromBackground = fromBackground, lastObservation = null, forceEmbeddedOnly = false, startedMs = t0)
     }
 
@@ -504,7 +524,8 @@ class AgentEngine(
             "alarm", "timer", "remind", "yaad", "torch", "flash", "light", "volume", "awaz",
             "mute", "wifi", "bluetooth", "hotspot", "setting", "screen", "battery", "storage",
             "notification", "note", "save", "alias", "number", "screenshot", "back", "home",
-            "antigravity", "whatsapp", "youtube", "chrome", "chatgpt", "gemini", "camera", "map"
+            "antigravity", "whatsapp", "youtube", "chrome", "chatgpt", "gemini", "claude",
+            "deepseek", "perplexity", "camera", "map", "research", "search", "dhoondho", "website"
         ).any { lower.contains(it) }
     }
 
@@ -519,9 +540,15 @@ class AgentEngine(
             requestApproval(action, userGoal, 0, sourceBadge, fromBackground)
             return
         }
+        if (action.type in listOf("web_search", "fetch_webpage", "get_news")) {
+            _liveStatusHint.value = "Theek hai Boss, check kar raha hoon..."
+            if (prefs.voiceReplyEnabled) {
+                speakText("Theek hai Boss, main check kar ke batata hoon.", force = false, followUpListen = false)
+            }
+        }
         val result = controller.execute(action)
         val ok = !result.contains("error", true) && !result.contains("nahi mili", true) && !result.contains("fail", true)
-        val badge = if (action.type in listOf("get_weather", "get_news")) "LIVE FREE" else sourceBadge
+        val badge = if (action.type in listOf("get_weather", "get_news", "web_search", "fetch_webpage")) "LIVE FREE" else sourceBadge
         prefs.lastActiveSource = badge
         selfImprover.recordExecution(userGoal, action, badge, System.currentTimeMillis() - startedMs, ok, result)
         appendMessage(ChatMessage(sender = MessageSender.AGENT, text = result, sourceBadge = badge))
@@ -688,9 +715,10 @@ class AgentEngine(
     private fun buildSystemPrompt(): String {
         val apps = controller.listInstalledApps().take(40).joinToString(", ") { it.first }
         val notes = memoryStore.loadNotes().take(6).joinToString(" | ") { it.content }
+        val smartFacts = smartMemory.recallFacts("", 5).joinToString(" | ") { it.content }
         val aliases = memoryStore.loadAliases().take(10).joinToString(", ") { "${it.alias}=${it.target}" }
         return """
-            You are Jarvis (PocketMuse v2.0), the user's friendly, fast, sharp personal AI assistant on their HONOR 600 Android 16 phone in ${prefs.userCity}, UAE.
+            You are Jarvis (PocketMuse v4.0), the user's friendly, fast, sharp personal AI assistant on their HONOR 600 Android 16 phone in ${prefs.userCity}, UAE.
             Understand Roman Urdu, Urdu, and English. Reply warmly and concisely (1-2 short sentences, great for spoken audio).
             ALWAYS respond with ONE valid JSON object only (no markdown fences):
             {"thought":"brief","action":"ACTION_NAME","params":{...}}
@@ -698,6 +726,11 @@ class AgentEngine(
             Actions:
             - open_app: {"app_name":"Antigravity|YouTube|WhatsApp|..."}
             - antigravity_prompt: {"prompt":"text to send in Antigravity app"}
+            - ai_app_prompt: {"app":"ChatGPT|Gemini|Claude|DeepSeek|Perplexity|Antigravity","prompt":"question"}
+            - web_search: {"query":"live internet search query"}
+            - fetch_webpage: {"url":"https://..."}
+            - remember_fact: {"fact":"fact to remember permanently","category":"personal|preference|work|general"}
+            - recall_memory: {"query":"keyword"}
             - get_time_date: {"mode":"time|date|both"}
             - get_weather: {"city":"optional","rain_focus":true|false}
             - get_news: {"topic":"optional"}
@@ -727,6 +760,7 @@ class AgentEngine(
             Installed apps: $apps
             Contact aliases: ${aliases.ifBlank { "none" }}
             Saved notes: ${notes.ifBlank { "none" }}
+            Smart memory: ${smartFacts.ifBlank { "none" }}
         """.trimIndent()
     }
 

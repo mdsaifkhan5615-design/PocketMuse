@@ -28,7 +28,8 @@ import java.util.concurrent.TimeUnit
 class SelfImprovementEngine(
     private val context: Context,
     private val prefs: AppPrefs,
-    private val memoryStore: MemoryStore
+    private val memoryStore: MemoryStore,
+    private val smartMemory: com.pocketmuse.agent.data.SmartMemoryDb
 ) {
     fun lookupPromotedShortcut(rawInput: String): AgentAction? {
         if (!prefs.selfImproveEnabled) return null
@@ -65,7 +66,7 @@ class SelfImprovementEngine(
         if (!prefs.selfImproveEnabled || !success || action == null) return
 
         // Promote only safe deterministic actions (never auto-promote risky send_sms/delete/etc.)
-        if (action.type in listOf("open_app", "open_settings", "flashlight", "volume", "get_weather", "get_news", "get_time_date", "device_status", "antigravity_prompt")) {
+        if (action.type in listOf("open_app", "open_settings", "flashlight", "volume", "get_weather", "get_news", "get_time_date", "device_status", "antigravity_prompt", "ai_app_prompt")) {
             memoryStore.recordShortcut(input, action.type, action.params.toString(), autoPromoteAt = 2)
         }
         val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
@@ -95,10 +96,38 @@ class SelfImprovementEngine(
             "Top habit: ${topHabit.actionKey} ~${topHabit.hourOfDay}:00 (${topHabit.count}x)."
         } else "Habits seekh raha hoon."
 
+        val memCount = smartMemory.countFacts()
+        val uiCount = smartMemory.countUiMaps()
         val summary = "Review OK • ${stats.successRatePct}% success • ${stats.avgLatencyMs}ms avg • " +
-            "${cleaned.count { it.promoted }} shortcuts (+${promotedNow} new). $habitMsg"
+            "${cleaned.count { it.promoted }} shortcuts (+${promotedNow} new) • $memCount memories • $uiCount UI maps. $habitMsg"
         prefs.lastReviewSummary = summary
         return summary
+    }
+
+    /**
+     * Daily AI-assisted self-enhancement: uses free online AI (if configured) to analyze recent
+     * failed/slow interactions and save 1-2 concrete improvement rules into SmartMemoryDb.
+     */
+    suspend fun runDailyAiEnhancement(llmRouter: com.pocketmuse.agent.ai.FreeLlmRouter): String {
+        val base = runNightlyReview()
+        if (!prefs.selfImproveEnabled || !prefs.hasAnyOnlineKey()) return base
+        val recent = memoryStore.loadAuditLog().take(20)
+        val issues = recent.filter { !it.success || it.latencyMs > 3000L }.take(6)
+        if (issues.isEmpty()) return "$base AI Check: zero bottlenecks."
+
+        val logText = issues.joinToString("\n") {
+            "- input=\"${it.input.take(50)}\" action=${it.actionType} ok=${it.success} ms=${it.latencyMs} err=\"${it.summary.take(60)}\""
+        }
+        val sys = "You optimize an Android voice agent. Given failed/slow logs, output 1 short actionable rule or user-preference insight in 1 sentence (Roman Urdu or English)."
+        val res = llmRouter.fastChat(sys, "Logs:\n$logText")
+        res.onSuccess { r ->
+            val insight = r.text.trim()
+            if (insight.length in 10..260) {
+                smartMemory.rememberFact(insight, category = "self_rule", source = "daily_ai")
+                prefs.lastReviewSummary = "$base | AI Rule: ${insight.take(90)}"
+            }
+        }
+        return prefs.lastReviewSummary
     }
 
     fun buildScorecard(): ScorecardStats {
@@ -151,7 +180,7 @@ class NightlyReflectionWorker(
     override suspend fun doWork(): Result {
         val app = applicationContext as? PocketMuseApp ?: return Result.success()
         if (app.prefs.selfImproveEnabled) {
-            app.agentEngine.selfImprover.runNightlyReview()
+            app.agentEngine.selfImprover.runDailyAiEnhancement(app.agentEngine.llmRouter)
         }
         return Result.success()
     }

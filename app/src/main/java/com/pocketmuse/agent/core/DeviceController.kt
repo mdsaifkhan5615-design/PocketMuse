@@ -32,6 +32,7 @@ class DeviceController(
     private val context: Context,
     private val prefs: AppPrefs,
     private val memoryStore: MemoryStore,
+    private val smartMemory: com.pocketmuse.agent.data.SmartMemoryDb,
     private val taskScheduler: TaskScheduler,
     private val liveData: LiveDataTools
 ) {
@@ -55,7 +56,24 @@ class DeviceController(
         val p = action.params
         return when (action.type) {
             "open_app" -> openApp(p.optString("app_name"))
-            "antigravity_prompt" -> runAntigravityPrompt(p.optString("prompt"))
+            "antigravity_prompt" -> runAiAppPrompt("Antigravity", p.optString("prompt"))
+            "ai_app_prompt" -> runAiAppPrompt(p.optString("app_name", "Antigravity"), p.optString("prompt"))
+            "web_search" -> liveData.webSearch(p.optString("query"))
+            "fetch_webpage" -> liveData.fetchWebpage(p.optString("url"))
+            "remember_fact" -> {
+                val fact = p.optString("content").trim()
+                if (fact.isEmpty()) "Kya yaad rakhna hai, Boss?"
+                else {
+                    smartMemory.rememberFact(fact, p.optString("category", "fact"), "voice")
+                    "Hamesha ke liye yaad rakh liya Boss: \"$fact\""
+                }
+            }
+            "recall_memory" -> {
+                val q = p.optString("query").trim()
+                val hits = smartMemory.recallFacts(q, limit = 6)
+                if (hits.isEmpty()) "Is baray mein koi saved memory nahi mili."
+                else "Yaad hai Boss:\n" + hits.joinToString("\n") { "• ${it.content}" }
+            }
             "get_time_date" -> liveData.getCurrentTimeAndDate(p.optString("mode", "both"))
             "get_weather" -> liveData.getWeather(p.optString("city"), p.optBoolean("rain_focus", false))
             "get_news" -> liveData.getTopNews(p.optString("topic"))
@@ -74,6 +92,7 @@ class DeviceController(
                 if (c.isEmpty()) "Note khali tha."
                 else {
                     memoryStore.addNote(c)
+                    smartMemory.rememberFact(c, "note", "user")
                     "Yaad rakh liya: \"$c\""
                 }
             }
@@ -135,11 +154,13 @@ class DeviceController(
         val t = target.trim()
         if (a.isEmpty() || t.isEmpty()) return "Alias aur target number/naam dono batayein."
         memoryStore.saveAlias(a, t)
+        smartMemory.rememberFact("Contact alias: $a = $t", "alias", "user")
         return "Seekh liya Boss! Ab \"$a\" ka matlab \"$t\" yaad rahega."
     }
 
-    private suspend fun runAntigravityPrompt(prompt: String): String {
-        val openRes = openApp("Antigravity")
+    private suspend fun runAiAppPrompt(appName: String, prompt: String): String {
+        val targetApp = appName.trim().ifBlank { "Antigravity" }
+        val openRes = openApp(targetApp)
         if (openRes.contains("nahi mili")) return openRes
         val clean = prompt.trim()
         if (clean.isEmpty()) return openRes
@@ -147,13 +168,24 @@ class DeviceController(
             ?: return "$openRes Prompt type karne ke liye Accessibility Service ON karein."
         kotlinx.coroutines.delay(1400L)
         val typed = svc.typeText(clean)
-        return if (typed) {
-            kotlinx.coroutines.delay(350L)
-            val sent = svc.tapByText("Send") || svc.tapByText("Submit") || svc.tapByText("Go")
-            if (sent) "Antigravity khol kar prompt bhej diya: \"$clean\""
-            else "Antigravity mein prompt likh diya: \"$clean\""
+        if (!typed) {
+            return "$targetApp khol diya — input box tap karke bol dein \"type $clean\"."
+        }
+        kotlinx.coroutines.delay(350L)
+        val learnedBtn = smartMemory.lookupUiLabel(targetApp, "send_button")
+        val candidates = listOfNotNull(learnedBtn, "Send", "Submit", "Go", "Ask", "Arrow")
+        var sentLabel = ""
+        for (lbl in candidates) {
+            if (svc.tapByText(lbl)) {
+                sentLabel = lbl
+                smartMemory.recordUiSuccess(targetApp, "send_button", lbl)
+                break
+            }
+        }
+        return if (sentLabel.isNotEmpty()) {
+            "$targetApp khol kar prompt bhej diya: \"$clean\""
         } else {
-            "Antigravity khol diya — input box tap karke bol dein \"type $clean\"."
+            "$targetApp mein prompt likh diya: \"$clean\""
         }
     }
 

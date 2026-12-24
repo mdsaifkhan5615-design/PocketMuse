@@ -36,6 +36,42 @@ object LocalCommandEngine {
             return AgentAction("open_app", JSONObject().put("app_name", "Antigravity"), "Offline command: open Antigravity")
         }
 
+        // 0B. AI-to-AI App Prompt ("ChatGPT mein likho ...", "Gemini se poochho ...")
+        Regex("""^(chatgpt|gemini|claude|deepseek|perplexity)\s+(?:mein|me|main|par|pe|se|ko|in)?\s*(?:likho|likh|type|search|bhejo|prompt|ask|poochho|pucho|bolo|karo)\s*[:\-]?\s*(.+)""", RegexOption.IGNORE_CASE)
+            .find(text)?.let { m ->
+                val app = m.groupValues[1].trim()
+                val prompt = m.groupValues[2].trim()
+                if (prompt.isNotEmpty()) {
+                    return AgentAction(
+                        "ai_app_prompt",
+                        JSONObject().put("app_name", app).put("prompt", prompt),
+                        "AI-to-AI macro: $app"
+                    )
+                }
+            }
+
+        // 0C. Permanent Smart Memory ("yaad rakho ...", "kya yaad hai ...")
+        Regex("""^(?:yaad\s*rakho|yaad\s*rakhna|remember\s+that|remember)\s*[:\-]?\s*(.+)""", RegexOption.IGNORE_CASE)
+            .find(text)?.let { m ->
+                val fact = m.groupValues[1].trim()
+                if (fact.isNotEmpty()) {
+                    return AgentAction("remember_fact", JSONObject().put("content", fact), "SmartMemory: save fact")
+                }
+            }
+        Regex("""^(?:mere\s+baray\s+mein\s+kya\s+yaad\s+hai|kya\s+yaad\s+hai|recall\s+memory|meri\s+memory)\s*(.*)""", RegexOption.IGNORE_CASE)
+            .find(text)?.let { m ->
+                return AgentAction("recall_memory", JSONObject().put("query", m.groupValues[1].trim()), "SmartMemory: recall")
+            }
+
+        // 0D. Real-Time Internet Research ("research ...", "internet par dhoondho ...")
+        Regex("""^(?:research\s+karo|research|internet\s+(?:par|pe)\s+(?:dhoondho|dhundo|search|check\s+karo)|web\s+search|live\s+search)\s*[:\-]?\s*(.+)""", RegexOption.IGNORE_CASE)
+            .find(text)?.let { m ->
+                val q = m.groupValues[1].trim()
+                if (q.isNotEmpty()) {
+                    return AgentAction("web_search", JSONObject().put("query", q), "Live Web Search")
+                }
+            }
+
         // 1. Live Time / Date / Day (instant offline!)
         if (containsAny(lower, "time kya", "what time", "waqt kya", "kitne baje", "time batao", "abhi kya time", "current time") ||
             lower in listOf("time", "waqt")

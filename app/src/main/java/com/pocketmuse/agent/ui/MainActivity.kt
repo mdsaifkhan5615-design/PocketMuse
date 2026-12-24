@@ -425,9 +425,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnRunReview.setOnClickListener {
-            val summary = app.agentEngine.selfImprover.runNightlyReview()
-            refreshTasksAndNotes()
-            Toast.makeText(this, summary, Toast.LENGTH_LONG).show()
+            binding.btnRunReview.isEnabled = false
+            lifecycleScope.launch {
+                val summary = app.agentEngine.selfImprover.runDailyAiEnhancement(app.agentEngine.llmRouter)
+                refreshTasksAndNotes()
+                binding.btnRunReview.isEnabled = true
+                Toast.makeText(this@MainActivity, summary, Toast.LENGTH_LONG).show()
+            }
         }
 
         binding.btnClearShortcuts.setOnClickListener {
@@ -674,6 +678,27 @@ class MainActivity : AppCompatActivity() {
             AgentForegroundService.stop(this)
             refreshSetupStatus()
             Toast.makeText(this, "Background service paused", Toast.LENGTH_SHORT).show()
+        }
+        binding.btnRunTroubleshooter.setOnClickListener {
+            binding.btnRunTroubleshooter.isEnabled = false
+            binding.tvTroubleshootReport.text = "Diagnostics chal rahi hai..."
+            lifecycleScope.launch {
+                val report = app.agentEngine.troubleshooter.runFullDiagnostics()
+                binding.tvTroubleshootReport.text = report.summaryText
+                binding.btnRunTroubleshooter.isEnabled = true
+                refreshSetupStatus()
+            }
+        }
+        binding.btnAutoFix.setOnClickListener {
+            binding.btnAutoFix.isEnabled = false
+            binding.tvTroubleshootReport.text = "Auto-fix chal raha hai..."
+            lifecycleScope.launch {
+                val fixMsg = app.agentEngine.troubleshooter.autoFix()
+                val report = app.agentEngine.troubleshooter.runFullDiagnostics()
+                binding.tvTroubleshootReport.text = "$fixMsg\n\n${report.summaryText}"
+                binding.btnAutoFix.isEnabled = true
+                refreshSetupStatus()
+            }
         }
     }
 

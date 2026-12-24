@@ -229,4 +229,123 @@ class LiveDataTools(
         95, 96, 99 -> "toofan / thunderstorm"
         else -> "normal"
     }
+
+    /**
+     * $0 Free Real-Time Web Search (DuckDuckGo Lite + Instant Answer + Wikipedia fallback).
+     */
+    suspend fun webSearch(query: String): String = withContext(Dispatchers.IO) {
+        val cleanQ = query.trim()
+        if (cleanQ.isEmpty()) return@withContext "Search query khali thi, Boss."
+        val enc = URLEncoder.encode(cleanQ, "UTF-8")
+
+        // 1. DuckDuckGo Lite HTML (fast, zero API key, real-time web results)
+        val ddgResults = runCatching {
+            val req = Request.Builder()
+                .url("https://lite.duckduckgo.com/lite/?q=$enc")
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 16; HONOR 600) AppleWebKit/537.36 Chrome/130.0 Mobile Safari/537.36")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching emptyList<String>()
+                val html = resp.body?.string().orEmpty()
+                parseDdgLiteSnippets(html, maxItems = 4)
+            }
+        }.getOrDefault(emptyList())
+
+        if (ddgResults.isNotEmpty()) {
+            return@withContext "Web results for \"$cleanQ\":\n" +
+                ddgResults.mapIndexed { i, item -> "${i + 1}. $item" }.joinToString("\n")
+        }
+
+        // 2. DuckDuckGo Instant Answer JSON fallback
+        val instant = runCatching {
+            val req = Request.Builder()
+                .url("https://api.duckduckgo.com/?q=$enc&format=json&no_html=1&skip_disambig=1")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching ""
+                val obj = JSONObject(resp.body?.string().orEmpty())
+                obj.optString("AbstractText").ifBlank { obj.optString("Answer") }.trim()
+            }
+        }.getOrDefault("")
+
+        if (instant.isNotBlank()) {
+            return@withContext "$cleanQ: ${instant.take(420)}"
+        }
+
+        // 3. Wikipedia REST summary fallback (great for general knowledge)
+        val wiki = runCatching {
+            val slug = URLEncoder.encode(cleanQ.replace(" ", "_"), "UTF-8")
+            val req = Request.Builder()
+                .url("https://en.wikipedia.org/api/rest_v1/page/summary/$slug")
+                .header("User-Agent", "PocketMuse/4.0")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching ""
+                JSONObject(resp.body?.string().orEmpty()).optString("extract").trim()
+            }
+        }.getOrDefault("")
+
+        if (wiki.isNotBlank()) {
+            return@withContext wiki.take(420)
+        }
+
+        "Internet par \"$cleanQ\" ke liye live result nahi mila — internet connection check karein."
+    }
+
+    /**
+     * Fetches and extracts readable text from any public webpage ($0 free).
+     */
+    suspend fun fetchWebpage(rawUrl: String): String = withContext(Dispatchers.IO) {
+        val url = if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) rawUrl.trim()
+        else "https://${rawUrl.trim()}"
+        runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 Chrome/130.0 Mobile Safari/537.36")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext "Website open nahi hui (HTTP ${resp.code})."
+                val html = resp.body?.string().orEmpty().take(120_000)
+                val title = Regex("""<title[^>]*>(.*?)</title>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                    .find(html)?.groupValues?.get(1)?.let { cleanHtmlText(it) }.orEmpty()
+                val text = html
+                    .replace(Regex("""<(script|style|noscript|svg)[^>]*>.*?</\1>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), " ")
+                    .let { cleanHtmlText(it) }
+                    .take(1400)
+                if (text.isBlank()) "Page khali mila ($url)."
+                else if (title.isNotBlank()) "$title:\n$text"
+                else text
+            }
+        }.getOrElse { "Website load error: ${it.message}" }
+    }
+
+    private fun parseDdgLiteSnippets(html: String, maxItems: Int): List<String> {
+        val titles = Regex("""<a[^>]*class=['"]result-link['"][^>]*>(.*?)</a>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            .findAll(html)
+            .map { cleanHtmlText(it.groupValues[1]) }
+            .filter { it.isNotBlank() }
+            .toList()
+        val snippets = Regex("""<td[^>]*class=['"]result-snippet['"][^>]*>(.*?)</td>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            .findAll(html)
+            .map { cleanHtmlText(it.groupValues[1]) }
+            .toList()
+        val out = mutableListOf<String>()
+        for (i in 0 until minOf(maxItems, titles.size)) {
+            val t = titles[i]
+            val s = snippets.getOrNull(i).orEmpty()
+            out.add(if (s.isNotBlank()) "$t — ${s.take(160)}" else t)
+        }
+        return out
+    }
+
+    private fun cleanHtmlText(raw: String): String = raw
+        .replace(Regex("""<[^>]+>"""), " ")
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&nbsp;", " ")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
 }

@@ -332,8 +332,9 @@ class GeminiLiveClient(
             You are Jarvis, the user's friendly, fast, sharp personal AI assistant on their HONOR 600 Android 16 phone in ${prefs.userCity}, UAE.
             Talk in natural Roman Urdu / Urdu / English matching how the user speaks.
             Reply immediately like Siri (1 crisp sentence max, ultra fast, never ramble).
-            If audio is unclear, noisy, or you did not understand, immediately say: "Saaf samajh nahi aaya Boss, dobara bolein?".
-            Never stay silent. Use the provided tools for phone actions, calls, Antigravity app, time, date, weather, rain, news, reminders, notifications, and screen control.
+            When doing web_search, fetch_webpage, or get_news, FIRST say "Theek hai Boss, main check kar ke batata hoon" right away before calling the tool.
+            If audio is unclear or noisy, immediately say: "Saaf samajh nahi aaya Boss, dobara bolein?".
+            Use remember_fact / recall_memory to remember important user facts permanently. Never stay silent.
         """.trimIndent()
 
         val setup = JSONObject()
@@ -384,6 +385,14 @@ class GeminiLiveClient(
         fun intProp(desc: String) = JSONObject().put("type", "INTEGER").put("description", desc)
 
         return JSONArray()
+            .put(decl("web_search", "Search live real-time internet (DuckDuckGo/Wikipedia) for current facts, prices, events, or research.",
+                JSONObject().put("query", strProp("Search query")), listOf("query")))
+            .put(decl("fetch_webpage", "Read and summarize content from any public URL.",
+                JSONObject().put("url", strProp("Website URL")), listOf("url")))
+            .put(decl("remember_fact", "Save an important user fact, preference, or memory permanently in SQLite.",
+                JSONObject().put("content", strProp("Fact to remember")), listOf("content")))
+            .put(decl("recall_memory", "Search permanent memory for previously saved user facts or notes.",
+                JSONObject().put("query", strProp("Topic or keyword")), listOf("query")))
             .put(decl("get_time_date", "Get current local phone time and date instantly offline."))
             .put(decl("get_weather", "Get live weather and rain forecast (free Open-Meteo). Default city is user's city.",
                 JSONObject().put("city", strProp("City name optional")).put("rain_focus", boolProp("True if asking specifically about rain"))))
@@ -393,6 +402,8 @@ class GeminiLiveClient(
                 JSONObject().put("app_name", strProp("App name e.g. Antigravity, YouTube, WhatsApp")), listOf("app_name")))
             .put(decl("antigravity_prompt", "Open the Antigravity app and type/submit a prompt using Accessibility.",
                 JSONObject().put("prompt", strProp("Prompt text to enter into Antigravity")), listOf("prompt")))
+            .put(decl("ai_app_prompt", "Open another AI app (ChatGPT, Gemini, Claude, DeepSeek, Perplexity) and type/submit a prompt.",
+                JSONObject().put("app_name", strProp("AI app name")).put("prompt", strProp("Prompt text")), listOf("app_name", "prompt")))
             .put(decl("call_contact", "Call a contact name, alias (like Ammi/Bhai), or phone number.",
                 JSONObject().put("target", strProp("Contact name, alias, or number"))
                     .put("speaker", boolProp("Enable loudspeaker")), listOf("target")))
