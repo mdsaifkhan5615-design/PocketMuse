@@ -23,6 +23,7 @@ import com.pocketmuse.agent.data.MemoryStore
 import com.pocketmuse.agent.data.ScheduledTask
 import com.pocketmuse.agent.services.AgentAccessibilityService
 import com.pocketmuse.agent.services.AgentNotificationListener
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -107,6 +108,7 @@ class DeviceController(
             "list_tasks" -> listTasks()
             "read_notifications" -> readNotifications()
             "reply_notification" -> replyNotification(p.optString("sender"), p.optString("message"))
+            "whatsapp_send" -> sendWhatsApp(p.optString("target"), p.optString("message"))
             "read_screen" -> {
                 val svc = AgentAccessibilityService.instance
                     ?: return "Accessibility Service OFF hai. Honor Setup tab se ON karein."
@@ -497,10 +499,96 @@ class DeviceController(
         }
     }
 
+    private suspend fun sendWhatsApp(target: String, message: String): String {
+        val cleanTarget = target.trim()
+        val cleanMsg = message.trim()
+        if (cleanTarget.isEmpty() || cleanMsg.isEmpty()) {
+            return "WhatsApp bhejne ke liye naam/number aur message dono batayein."
+        }
+
+        // 1) Fast background reply if an active replyable notification exists from this sender
+        val notifSvc = AgentNotificationListener.instance
+        if (notifSvc != null) {
+            val quickReply = notifSvc.replyToSender(cleanTarget, cleanMsg)
+            if (quickReply.isSuccess) return quickReply.getOrThrow()
+        }
+
+        // 2) Resolve alias / contact phone number
+        val resolved = memoryStore.resolveAlias(cleanTarget)
+        val rawNumber = if (resolved.any { it.isDigit() } &&
+            resolved.replace(Regex("""[\d+\-\s()]"""), "").isEmpty()
+        ) {
+            resolved
+        } else {
+            findContactNumber(resolved)
+        }
+
+        if (rawNumber != null) {
+            var digits = rawNumber.replace(Regex("""[^\d+]"""), "")
+            if (digits.startsWith("+")) digits = digits.drop(1)
+            else if (digits.startsWith("00")) digits = digits.drop(2)
+            else if (digits.startsWith("0") && digits.length == 10) digits = "971" + digits.drop(1)
+
+            val uri = Uri.parse("https://api.whatsapp.com/send?phone=$digits&text=${Uri.encode(cleanMsg)}")
+            val launched = listOf("com.whatsapp", "com.whatsapp.w4b", null).any { pkg ->
+                runCatching {
+                    val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                        if (pkg != null) setPackage(pkg)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(intent)
+                    true
+                }.getOrDefault(false)
+            }
+            if (!launched) return "WhatsApp app open nahi ho saki."
+
+            delay(1800)
+            val svc = AgentAccessibilityService.instance
+            if (svc != null) {
+                val learnedSend = smartMemory.lookupUiLabel("com.whatsapp", "send")
+                val candidates = listOfNotNull(learnedSend, "Send", "Send message", "Bhejein")
+                for (label in candidates.distinct()) {
+                    if (svc.tapByText(label)) {
+                        smartMemory.recordUiSuccess("com.whatsapp", "send", label)
+                        return "WhatsApp par $cleanTarget ko message bhej diya: \"$cleanMsg\""
+                    }
+                }
+            }
+            return "WhatsApp chat khol di ($cleanTarget) message ke saath — Send tap karein."
+        }
+
+        // 3) Fallback: search contact name inside WhatsApp via Accessibility
+        val svc = AgentAccessibilityService.instance
+            ?: return "Contacts mein \"$cleanTarget\" ka number nahi mila aur Accessibility OFF hai. Honor Setup se Accessibility ON karein."
+        openApp("whatsapp")
+        delay(1500)
+        svc.tapByText("Search")
+        delay(600)
+        svc.typeText(cleanTarget)
+        delay(1000)
+        if (!svc.tapByText(cleanTarget)) {
+            return "WhatsApp mein \"$cleanTarget\" chat nahi mili — screen par check karein."
+        }
+        delay(900)
+        svc.typeText(cleanMsg)
+        delay(500)
+        val learnedSend = smartMemory.lookupUiLabel("com.whatsapp", "send")
+        val sent = listOfNotNull(learnedSend, "Send", "Send message").distinct().any { label ->
+            val ok = svc.tapByText(label)
+            if (ok) smartMemory.recordUiSuccess("com.whatsapp", "send", label)
+            ok
+        }
+        return if (sent) {
+            "WhatsApp par $cleanTarget ko message bhej diya: \"$cleanMsg\""
+        } else {
+            "WhatsApp par $cleanTarget ki chat mein message type kar diya — Send tap karein."
+        }
+    }
+
     companion object {
         fun requiresApproval(action: AgentAction): Boolean {
             return when (action.type) {
-                "call", "send_sms", "reply_notification" -> true
+                "call", "send_sms", "reply_notification", "whatsapp_send" -> true
                 "tap_text" -> {
                     val t = action.params.optString("text").lowercase(Locale.ROOT)
                     listOf("send", "pay", "delete", "remove", "buy", "confirm", "purchase", "transfer", "bhejo", "order")
@@ -514,6 +602,7 @@ class DeviceController(
             "call" -> "Call lagana: ${action.params.optString("target")}"
             "send_sms" -> "SMS bhejna ${action.params.optString("number")} ko: \"${action.params.optString("message")}\""
             "reply_notification" -> "Reply bhejna ${action.params.optString("sender")} ko: \"${action.params.optString("message")}\""
+            "whatsapp_send" -> "WhatsApp bhejna ${action.params.optString("target")} ko: \"${action.params.optString("message")}\""
             "tap_text" -> "Button tap karna: \"${action.params.optString("text")}\""
             else -> "Action execute karna: ${action.type}"
         }

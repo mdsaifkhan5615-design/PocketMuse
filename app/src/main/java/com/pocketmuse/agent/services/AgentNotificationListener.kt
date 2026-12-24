@@ -69,6 +69,26 @@ class AgentNotificationListener : NotificationListenerService() {
             replyHandles.removeAll { it.captured.key == item.key }
             replyHandles.add(0, ReplyHandle(item, replyIntent!!, replyInput!!))
             while (replyHandles.size > MAX_ITEMS) replyHandles.removeAt(replyHandles.lastIndex)
+
+            val isWhatsApp = sbn.packageName == "com.whatsapp" || sbn.packageName == "com.whatsapp.w4b"
+            val isGroupSummary = (n.flags and Notification.FLAG_GROUP_SUMMARY) != 0
+            val lowerText = text.lowercase()
+            val isSystemNoise = lowerText.contains("checking for new messages") ||
+                lowerText.contains("new messages") ||
+                lowerText.matches(Regex("""^\d+\s+messages?\s+from\s+\d+\s+chats?$"""))
+            if (isWhatsApp && !isGroupSummary && !isSystemNoise && text.isNotBlank()) {
+                val sig = "${item.title}|${item.text}"
+                val now = System.currentTimeMillis()
+                val prev = lastWhatsAppSig[item.key]
+                if (prev == null || prev.first != sig || (now - prev.second) > 12_000L) {
+                    lastWhatsAppSig[item.key] = sig to now
+                    runCatching {
+                        (applicationContext as? com.pocketmuse.agent.PocketMuseApp)
+                            ?.agentEngine
+                            ?.onIncomingWhatsAppMessage(item)
+                    }
+                }
+            }
         }
     }
 
@@ -96,6 +116,7 @@ class AgentNotificationListener : NotificationListenerService() {
         private const val MAX_ITEMS = 30
         private val recent = CopyOnWriteArrayList<CapturedNotification>()
         private val replyHandles = CopyOnWriteArrayList<ReplyHandle>()
+        private val lastWhatsAppSig = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
 
         @Volatile
         var instance: AgentNotificationListener? = null

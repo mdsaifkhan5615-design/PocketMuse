@@ -212,6 +212,10 @@ class AppPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_BATTERY_ALERT, true)
         set(value) = prefs.edit().putBoolean(KEY_BATTERY_ALERT, value).apply()
 
+    var whatsappAutoAnnounce: Boolean
+        get() = prefs.getBoolean(KEY_WHATSAPP_AUTO_ANNOUNCE, true)
+        set(value) = prefs.edit().putBoolean(KEY_WHATSAPP_AUTO_ANNOUNCE, value).apply()
+
     // Built-in Offline Local AI (Google LiteRT-LM)
     var embeddedModelId: String
         get() = prefs.getString(KEY_EMBEDDED_MODEL_ID, EmbeddedLocalLlm.MODEL_COMPACT_ID) ?: EmbeddedLocalLlm.MODEL_COMPACT_ID
@@ -371,6 +375,7 @@ class AppPrefs(context: Context) {
         private const val KEY_OFFLINE_SPEECH = "prefer_offline_speech"
         private const val KEY_BG_SERVICE = "background_service_enabled"
         private const val KEY_BATTERY_ALERT = "battery_alert_enabled"
+        private const val KEY_WHATSAPP_AUTO_ANNOUNCE = "whatsapp_auto_announce"
         private const val KEY_EMBEDDED_MODEL_ID = "embedded_model_id"
         private const val KEY_EMBEDDED_CUSTOM_PATH = "embedded_custom_path"
         private const val KEY_EMBEDDED_USE_GPU = "embedded_use_gpu"

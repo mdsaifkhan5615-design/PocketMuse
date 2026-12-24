@@ -417,6 +417,10 @@ class GeminiLiveClient(
                 JSONObject().put("seconds", intProp("Seconds")).put("message", strProp("Label")), listOf("seconds")))
             .put(decl("device_status", "Get battery, charging, storage, time, and service status."))
             .put(decl("read_notifications", "Read recent phone notifications."))
+            .put(decl("reply_notification", "Reply to an incoming notification or WhatsApp message.",
+                JSONObject().put("sender", strProp("Sender name")).put("message", strProp("Reply text")), listOf("sender", "message")))
+            .put(decl("whatsapp_send", "Send a WhatsApp message to a contact name, alias, or phone number.",
+                JSONObject().put("target", strProp("Contact name, alias, or phone number")).put("message", strProp("Message text")), listOf("target", "message")))
             .put(decl("read_screen", "Read visible text on current screen via Accessibility."))
             .put(decl("tap_text", "Tap a button or text on current screen.",
                 JSONObject().put("text", strProp("Label to tap")), listOf("text")))

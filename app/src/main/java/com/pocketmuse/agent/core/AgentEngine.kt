@@ -74,6 +74,12 @@ class AgentEngine(
     @Volatile
     private var pendingFollowUpListen = false
 
+    @Volatile
+    private var pendingWhatsAppSender: String? = null
+
+    @Volatile
+    private var pendingWhatsAppAtMs: Long = 0L
+
     val geminiLive = GeminiLiveClient(
         context = context,
         prefs = prefs,
@@ -337,6 +343,39 @@ class AgentEngine(
             }
         }
 
+        // Handle follow-up instruction after an incoming WhatsApp announcement
+        val waSender = pendingWhatsAppSender
+        if (waSender != null && (System.currentTimeMillis() - pendingWhatsAppAtMs) < 120_000L) {
+            val lower = clean.lowercase(Locale.ROOT)
+            val isIgnore = lower in listOf("ignore", "chodo", "rehne do", "kuch nahi", "nahi", "no", "cancel", "mat bhejo")
+            if (isIgnore) {
+                pendingWhatsAppSender = null
+                appendMessage(ChatMessage(sender = MessageSender.USER, text = clean))
+                val msg = "Theek hai Boss, $waSender ka message ignore kar diya."
+                appendMessage(ChatMessage(sender = MessageSender.AGENT, text = msg, sourceBadge = "WHATSAPP"))
+                speakIfEnabled(msg)
+                return
+            }
+            val replyPrefix = Regex("""^(?:haan\s+)?(?:reply(?:\s+karo|\s+bhejo|\s+do)?|jawab(?:\s+do|\s+bhejo)?|bolo|bhejo|keh\s*do|send)\s*[:\-]?\s*(.+)$""", RegexOption.IGNORE_CASE)
+                .find(clean)
+            if (replyPrefix != null) {
+                val replyBody = replyPrefix.groupValues[1].trim()
+                if (replyBody.isNotEmpty()) {
+                    pendingWhatsAppSender = null
+                    appendMessage(ChatMessage(sender = MessageSender.USER, text = clean))
+                    val action = AgentAction(
+                        "reply_notification",
+                        JSONObject().put("sender", waSender).put("message", replyBody),
+                        "WhatsApp follow-up reply"
+                    )
+                    scope.launch {
+                        executeDirectAction(clean, action, "WHATSAPP", System.currentTimeMillis(), fromBackground)
+                    }
+                    return
+                }
+            }
+        }
+
         // Voice Match verification for one-shot wake commands (e.g. "Jarvis torch on" spoken while SLEEPING)
         if (fromBackground && !wakeEngine.isStayAwake() && prefs.voiceMatchEnabled && voiceMatch.isEnrolled()) {
             scope.launch {
@@ -394,6 +433,29 @@ class AgentEngine(
         _liveStatusHint.value = "Thinking: \"${clean.take(28)}\"..."
         scope.launch {
             runGoal(clean, fromBackground)
+        }
+    }
+
+    fun onIncomingWhatsAppMessage(item: com.pocketmuse.agent.data.CapturedNotification) {
+        if (!prefs.whatsappAutoAnnounce) return
+        if (pendingApprovals.isNotEmpty()) return
+        pendingWhatsAppSender = item.title
+        pendingWhatsAppAtMs = System.currentTimeMillis()
+        val preview = item.text.take(140)
+        appendMessage(
+            ChatMessage(
+                sender = MessageSender.AGENT,
+                text = "WhatsApp (${item.title}): \"$preview\"\nBatayein Boss, kya karna hai — reply bhejun?",
+                sourceBadge = "WHATSAPP"
+            )
+        )
+        AgentForegroundService.postAlert(context, "WhatsApp: ${item.title}", "$preview — Kya reply bhejun?")
+        if (!geminiLive.isActive()) {
+            speakText(
+                "Boss, WhatsApp par ${item.title} ka message aaya hai: $preview. Batayein kya karna hai?",
+                force = true,
+                followUpListen = true
+            )
         }
     }
 
@@ -746,6 +808,7 @@ class AgentEngine(
             - device_status: {}
             - read_notifications: {}
             - reply_notification: {"sender":"name","message":"text"}
+            - whatsapp_send: {"target":"name, alias, or +971...","message":"text"}
             - save_note: {"content":"text"}
             - list_notes: {}
             - schedule_task: {"title":"reminder","command":"speak:reminder","delay_minutes":10,"repeat_minutes":0}

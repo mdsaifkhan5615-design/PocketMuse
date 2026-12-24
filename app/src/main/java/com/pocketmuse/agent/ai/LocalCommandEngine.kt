@@ -231,6 +231,24 @@ object LocalCommandEngine {
             return AgentAction("list_notes", JSONObject(), "Offline command: list notes")
         }
 
+        // 9.5 WhatsApp instant send
+        if (lower.contains("whatsapp")) {
+            val waPat1 = Regex("""whatsapp\s+(?:par|pe|to|ko)?\s*(.+?)\s+(?:ko|message|msg|bolo|likho|bhejo|send)\s*[:\-]?\s*(.+)""", RegexOption.IGNORE_CASE).find(text)
+            val waPat2 = Regex("""(?:send|bhejo)\s+whatsapp\s+(?:to|ko)?\s*(.+?)\s*[:\-]\s*(.+)""", RegexOption.IGNORE_CASE).find(text)
+            val m = waPat1 ?: waPat2
+            if (m != null) {
+                val target = m.groupValues[1].trim()
+                val msg = m.groupValues[2].trim()
+                if (target.isNotEmpty() && msg.isNotEmpty()) {
+                    return AgentAction(
+                        "whatsapp_send",
+                        JSONObject().put("target", target).put("message", msg),
+                        "Offline command: WhatsApp send"
+                    )
+                }
+            }
+        }
+
         // 10. Notifications reading & reply
         if (containsAny(lower, "notifications", "notification", "messages parho", "read messages", "unread", "kiska message", "koi message")) {
             if (containsAny(lower, "reply", "jawab")) {
