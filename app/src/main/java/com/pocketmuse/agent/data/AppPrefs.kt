@@ -189,7 +189,7 @@ class AppPrefs(context: Context) {
         set(value) = prefs.edit().putBoolean(KEY_SCREEN_OFF_WAKELOCK, value).apply()
 
     var directReplyInApp: Boolean
-        get() = prefs.getBoolean(KEY_DIRECT_REPLY_IN_APP, true)
+        get() = prefs.getBoolean(KEY_DIRECT_REPLY_IN_APP, false)
         set(value) = prefs.edit().putBoolean(KEY_DIRECT_REPLY_IN_APP, value).apply()
 
     var userCity: String
@@ -365,7 +365,7 @@ class AppPrefs(context: Context) {
         private const val KEY_SPEAKER_DISABLED_REASON = "speaker_model_disabled_reason"
         private const val KEY_LIVE_AUTO_PREWARM = "live_auto_prewarm"
         private const val KEY_SCREEN_OFF_WAKELOCK = "screen_off_wakelock"
-        private const val KEY_DIRECT_REPLY_IN_APP = "direct_reply_in_app"
+        private const val KEY_DIRECT_REPLY_IN_APP = "direct_reply_in_app_v2"
         private const val KEY_USER_CITY = "user_city"
         private const val KEY_NEWS_REGION = "news_region"
         private const val KEY_OFFLINE_SPEECH = "prefer_offline_speech"

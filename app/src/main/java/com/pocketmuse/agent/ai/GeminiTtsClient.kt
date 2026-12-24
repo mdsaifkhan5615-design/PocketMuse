@@ -30,8 +30,8 @@ class GeminiTtsClient(
     private val cacheDir = File(context.cacheDir, "gemini_tts_cache").apply { mkdirs() }
     private val jsonType = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(7, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
         .build()
 
     @Volatile

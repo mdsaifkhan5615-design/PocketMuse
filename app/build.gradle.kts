@@ -11,8 +11,8 @@ android {
         applicationId = "com.pocketmuse.agent"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "3.0.1"
+        versionCode = 10
+        versionName = "3.0.2"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

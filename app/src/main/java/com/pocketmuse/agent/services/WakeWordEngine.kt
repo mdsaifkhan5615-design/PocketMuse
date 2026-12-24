@@ -518,9 +518,9 @@ class WakeWordEngine(
                 return
             }
 
-            // Direct reply when user is talking in the open app OR within 12s follow-up window after Jarvis spoke!
+            // Short follow-up window only for real spoken sentences (ignores short background noise)
             val inFollowUp = System.currentTimeMillis() < followUpUntilMs
-            if (((prefs.directReplyInApp && isAppForeground) || inFollowUp) && heard.length >= 2) {
+            if (((prefs.directReplyInApp && isAppForeground) || inFollowUp) && heard.length >= 6) {
                 _statusHint.value = "Heard: \"$heard\""
                 JarvisSoundFx.playAckChime(prefs.jarvisSfxEnabled)
                 onCommandCaptured(heard)
@@ -540,11 +540,10 @@ class WakeWordEngine(
                 return
             }
             if (awaitingCommand || pausedForSpeech || pausedForLive || pausedForVoiceCheck || usingSherpa) return
-            // Wake immediately when user says bare "Jarvis" / "Hey Jarvis" / phonetic variant
-            // (If they already spoke extra words after Jarvis, wait for onResults so we get the full command!)
+            // Wake immediately only on clear standalone wake phrases (prevents random noise triggers!)
             val bareWakeHit = partials.any { p ->
-                val hit = extractAfterWakeWord(p)
-                hit != null && hit.first.isBlank()
+                val clean = p.lowercase(Locale.ROOT).trim(' ', ',', '.', '!', '?')
+                wakePhrases().any { clean == it }
             }
             if (bareWakeHit) {
                 isListeningNow = false
@@ -571,38 +570,15 @@ class WakeWordEngine(
         val lower = raw.lowercase(Locale.ROOT).trim()
         val phrases = wakePhrases().sortedByDescending { it.length }
         for (p in phrases) {
-            val idx = lower.indexOf(p)
-            if (idx >= 0) {
-                val after = raw.substring((idx + p.length).coerceAtMost(raw.length))
-                    .trim(' ', ',', '.', '!', '?')
+            val regex = Regex("""(?:^|\s)${Regex.escape(p)}(?:\s|,|\.|\!|\?|$)""")
+            val m = regex.find(lower)
+            if (m != null) {
+                val afterIdx = (m.range.last + 1).coerceAtMost(raw.length)
+                val after = raw.substring(afterIdx).trim(' ', ',', '.', '!', '?')
                 return after to p
             }
         }
-        // Fuzzy fallback: catches Google STT accent mishears like "jervish", "jarviss", "zarvis", "darvis"
-        val words = lower.split(Regex("""\s+"""))
-        for (i in words.indices) {
-            val w = words[i].trim(',', '.', '!', '?', ':', ';')
-            if (w.length in 5..8 && editDistance(w, "jarvis") <= 1) {
-                val after = words.drop(i + 1).joinToString(" ").trim(' ', ',', '.', '!', '?')
-                return after to w
-            }
-        }
         return null
-    }
-
-    private fun editDistance(a: String, b: String): Int {
-        val dp = IntArray(b.length + 1) { it }
-        for (i in 1..a.length) {
-            var prev = dp[0]
-            dp[0] = i
-            for (j in 1..b.length) {
-                val temp = dp[j]
-                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
-                dp[j] = minOf(dp[j] + 1, dp[j - 1] + 1, prev + cost)
-                prev = temp
-            }
-        }
-        return dp[b.length]
     }
 
     private fun stripWakePhrase(raw: String): String =
@@ -610,7 +586,7 @@ class WakeWordEngine(
 
     companion object {
         const val COMMAND_TIMEOUT_MS = 10_000L
-        const val FOLLOW_UP_WINDOW_MS = 12_000L
+        const val FOLLOW_UP_WINDOW_MS = 5_000L
         val DEFAULT_WAKE_PHRASES = listOf(
             "hey jarvis",
             "okay jarvis",
@@ -618,22 +594,12 @@ class WakeWordEngine(
             "hello jarvis",
             "sun jarvis",
             "utho jarvis",
-            "hey service",
-            "okay service",
-            "ok service",
-            "sun service",
             "jarvice",
             "jarvish",
             "jarves",
             "jarviss",
             "javis",
-            "charvis",
-            "gervis",
-            "darvis",
-            "darvish",
             "jarvis",
-            "hey muse",
-            "muse",
             "جاروس",
             "جارویس",
             "जार्विस"

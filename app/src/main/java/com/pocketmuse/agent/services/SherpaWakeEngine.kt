@@ -208,9 +208,9 @@ class SherpaWakeEngine(
                 ),
                 maxActivePaths = 4,
                 keywordsFile = kw.absolutePath,
-                keywordsScore = 1.6f,
-                keywordsThreshold = 0.20f,
-                numTrailingBlanks = 1
+                keywordsScore = 1.4f,
+                keywordsThreshold = 0.30f,
+                numTrailingBlanks = 2
             )
             // assetManager = null -> uses standard filesystem paths!
             spotter = KeywordSpotter(null, kwsCfg)

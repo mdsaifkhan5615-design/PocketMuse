@@ -850,7 +850,7 @@ class AgentEngine(
     }
 
     private fun applyJarvisVoiceTuning(engine: TextToSpeech, sampleText: String) {
-        engine.setPitch(prefs.voicePitch)
+        engine.setPitch((prefs.voicePitch * 0.96f).coerceIn(0.85f, 1.05f))
         engine.setSpeechRate(prefs.voiceRate)
 
         val pickedName = prefs.offlineVoiceName
@@ -862,18 +862,16 @@ class AgentEngine(
             }
         }
 
-        val lower = sampleText.lowercase(Locale.ROOT)
-        val looksUrdu = sampleText.any { it in '\u0600'..'\u06FF' } ||
-            listOf("hai", "hoon", "kar", "khol", "nahi", "abhi", "mera", "aap", "ji ", "hukam", "raha", "gaya", "chahiye", "kitni", "baad", "barish", "mosam")
-                .count { lower.contains(it) } >= 2
-
+        // Only use Urdu script voice when text is actually written in Urdu script (Arabic block).
+        // For Roman Urdu, Google TTS ur-PK/hi-IN often defaults to a robotic female voice reading letters literally!
+        val hasUrduScript = sampleText.any { it in '\u0600'..'\u06FF' }
         val preferredLocales = when {
             prefs.voiceLangTag.isNotBlank() -> listOf(Locale.forLanguageTag(prefs.voiceLangTag))
-            looksUrdu -> listOf(Locale.forLanguageTag("ur-PK"), Locale.forLanguageTag("hi-IN"), Locale.forLanguageTag("en-IN"), Locale.US)
+            hasUrduScript -> listOf(Locale.forLanguageTag("ur-PK"), Locale.US, Locale.UK)
             else -> listOf(Locale.US, Locale.UK, Locale.forLanguageTag("en-IN"))
         }
 
-        var chosenLocale = Locale.getDefault()
+        var chosenLocale = Locale.US
         for (loc in preferredLocales) {
             val avail = engine.isLanguageAvailable(loc)
             if (avail >= TextToSpeech.LANG_AVAILABLE) {
@@ -883,12 +881,21 @@ class AgentEngine(
         }
         engine.setLanguage(chosenLocale)
 
+        val maleHints = listOf("male", "-iom", "-tpd", "-rjs", "-gbd", "-ene", "-end", "-sfg-male")
+        val femaleHints = listOf("female", "-iol", "-tpf", "-gba", "-enc", "-sfg", "-iob", "-tpc")
         runCatching {
             val best = engine.voices
                 ?.filter { it.locale.language == chosenLocale.language }
                 ?.sortedWith(
-                    compareByDescending<android.speech.tts.Voice> { it.quality }
-                        .thenBy { if (it.name.contains("local", ignoreCase = true) || !it.isNetworkConnectionRequired) 0 else 1 }
+                    compareBy<android.speech.tts.Voice> { v ->
+                        val n = v.name.lowercase(Locale.ROOT)
+                        when {
+                            femaleHints.any { n.contains(it) } -> 2
+                            maleHints.any { n.contains(it) } -> 0
+                            else -> 1
+                        }
+                    }.thenBy { if (it.name.contains("local", ignoreCase = true) || !it.isNetworkConnectionRequired) 0 else 1 }
+                        .thenByDescending { it.quality }
                 )
                 ?.firstOrNull()
             if (best != null) engine.voice = best
