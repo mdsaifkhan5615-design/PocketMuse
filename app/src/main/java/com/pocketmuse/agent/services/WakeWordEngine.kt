@@ -32,7 +32,7 @@ class WakeWordEngine(
     private val context: Context,
     private val prefs: AppPrefs,
     private val onCommandCaptured: (String) -> Unit,
-    private val onWakePromptNeeded: () -> Unit,
+    private val onWakePromptNeeded: (wakePcm: ShortArray?) -> Unit,
     private val onUnclearSpeech: () -> Unit = {},
     private val onBargeIn: () -> Unit = {},
     private val onVisualState: (JarvisVisualState) -> Unit
@@ -52,6 +52,12 @@ class WakeWordEngine(
 
     @Volatile
     private var awaitingCommand = false
+
+    @Volatile
+    private var stayAwakeSession = false
+
+    @Volatile
+    private var speechHeardThisTurn = false
 
     @Volatile
     private var isListeningNow = false
@@ -82,11 +88,10 @@ class WakeWordEngine(
     val sherpaEngine = SherpaWakeEngine(
         context = context,
         prefs = prefs,
-        onWakeDetected = {
+        onWakeDetected = { _, wakePcm ->
             if (!running || pausedForLive) return@SherpaWakeEngine
             mainHandler.post {
-                JarvisSoundFx.playWakeChime(prefs.jarvisSfxEnabled)
-                onWakePromptNeeded()
+                onWakePromptNeeded(wakePcm)
             }
         },
         onBargeIn = {
@@ -107,7 +112,7 @@ class WakeWordEngine(
     private val restartRunnable = Runnable {
         if (running && !pausedForSpeech && !pausedForLive && !pausedForVoiceCheck) {
             if (usingSherpa) {
-                if (awaitingCommand) beginCommandSpeechRecognizer()
+                if (awaitingCommand || stayAwakeSession) beginCommandSpeechRecognizer()
                 else resumeSherpaMic()
             } else {
                 beginCommandSpeechRecognizer()
@@ -116,13 +121,15 @@ class WakeWordEngine(
     }
 
     private val commandTimeoutRunnable = Runnable {
+        // NEVER auto-sleep while user is in an active stay-awake session!
+        if (stayAwakeSession) return@Runnable
         if (awaitingCommand) {
             awaitingCommand = false
             stopRecognizerQuietly()
             if (running && !pausedForLive && !pausedForVoiceCheck && usingSherpa) {
                 resumeSherpaMic()
             }
-            _statusHint.value = ""
+            _statusHint.value = "SLEEPING — bolein \"Jarvis\""
             onVisualState(if (running) JarvisVisualState.WAKE_ARMED else JarvisVisualState.STANDBY)
         }
     }
@@ -130,6 +137,43 @@ class WakeWordEngine(
     fun isRunning(): Boolean = running
 
     fun isUsingSherpa(): Boolean = usingSherpa
+
+    fun isStayAwake(): Boolean = stayAwakeSession
+
+    fun enterAwakeSession() {
+        stayAwakeSession = true
+        awaitingCommand = true
+        pausedForSpeech = false
+        pausedForLive = false
+        speechHeardThisTurn = false
+        mainHandler.removeCallbacks(commandTimeoutRunnable)
+        sherpaEngine.setPausedForExternalMic(true)
+        mainHandler.post {
+            _statusHint.value = "AWAKE — bolen Boss (\"sleep\" par soyega)"
+            onVisualState(JarvisVisualState.COMMAND_LISTEN)
+            stopRecognizerQuietly()
+            mainHandler.postDelayed({ beginCommandSpeechRecognizer() }, if (usingSherpa) 90L else 50L)
+        }
+    }
+
+    fun enterSleepMode() {
+        stayAwakeSession = false
+        awaitingCommand = false
+        speechHeardThisTurn = false
+        followUpUntilMs = 0L
+        mainHandler.removeCallbacks(commandTimeoutRunnable)
+        mainHandler.post {
+            _statusHint.value = if (running) "SLEEPING — sirf aapka \"Jarvis\" sunega" else "Standby"
+            stopRecognizerQuietly()
+            if (running && !pausedForLive && !pausedForVoiceCheck) {
+                if (usingSherpa) resumeSherpaMic()
+                else scheduleRestart(240L)
+                onVisualState(JarvisVisualState.WAKE_ARMED)
+            } else {
+                onVisualState(JarvisVisualState.STANDBY)
+            }
+        }
+    }
 
     fun pauseForVoiceCheck() {
         pausedForVoiceCheck = true
@@ -203,25 +247,7 @@ class WakeWordEngine(
     }
 
     fun triggerManualCommandListen() {
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            _statusHint.value = "Mic permission missing!"
-            return
-        }
-        mainHandler.post {
-            pausedForSpeech = false
-            pausedForLive = false
-            awaitingCommand = true
-            sherpaEngine.setPausedForExternalMic(true)
-            mainHandler.removeCallbacks(commandTimeoutRunnable)
-            mainHandler.postDelayed(commandTimeoutRunnable, COMMAND_TIMEOUT_MS)
-            JarvisSoundFx.playWakeChime(prefs.jarvisSfxEnabled)
-            _statusHint.value = "Listening... bolen Boss!"
-            onVisualState(JarvisVisualState.COMMAND_LISTEN)
-            stopRecognizerQuietly()
-            mainHandler.postDelayed({ beginCommandSpeechRecognizer() }, if (usingSherpa) 90L else 50L)
-        }
+        enterAwakeSession()
     }
 
     fun pauseForLiveSession() {
@@ -239,7 +265,16 @@ class WakeWordEngine(
     fun resumeAfterLiveSession() {
         pausedForLive = false
         pausedForSpeech = false
-        awaitingCommand = false
+        awaitingCommand = stayAwakeSession
+        if (stayAwakeSession) {
+            sherpaEngine.setPausedForExternalMic(true)
+            mainHandler.post {
+                _statusHint.value = "AWAKE — bolen Boss (\"sleep\" par soyega)"
+                onVisualState(JarvisVisualState.COMMAND_LISTEN)
+            }
+            scheduleRestart(220L)
+            return
+        }
         if (running) {
             if (usingSherpa) {
                 resumeSherpaMic()
@@ -270,16 +305,22 @@ class WakeWordEngine(
         sherpaEngine.setSpeechPlaying(false)
         pausedForSpeech = false
 
-        // Keep a short natural follow-up window so user doesn't have to repeat "Jarvis"
-        extendFollowUpWindow(FOLLOW_UP_WINDOW_MS)
-
-        if (listenForFollowUp) {
+        // Stay continuously AWAKE until user explicitly says "sleep"!
+        val keepAwake = listenForFollowUp || stayAwakeSession
+        if (keepAwake) {
             awaitingCommand = true
+            speechHeardThisTurn = false
             sherpaEngine.setPausedForExternalMic(true)
             mainHandler.removeCallbacks(commandTimeoutRunnable)
-            mainHandler.postDelayed(commandTimeoutRunnable, COMMAND_TIMEOUT_MS)
+            if (!stayAwakeSession) {
+                mainHandler.postDelayed(commandTimeoutRunnable, COMMAND_TIMEOUT_MS)
+            }
             mainHandler.post {
-                _statusHint.value = "Sun raha hoon Boss..."
+                _statusHint.value = if (stayAwakeSession) {
+                    "AWAKE — bolen Boss (\"sleep\" par soyega)"
+                } else {
+                    "Sun raha hoon Boss..."
+                }
                 onVisualState(JarvisVisualState.COMMAND_LISTEN)
             }
             scheduleRestart(delayMs = 180L)
@@ -302,10 +343,12 @@ class WakeWordEngine(
 
     fun stop() {
         running = false
+        stayAwakeSession = false
         pausedForSpeech = false
         pausedForLive = false
         pausedForVoiceCheck = false
         awaitingCommand = false
+        speechHeardThisTurn = false
         usingSherpa = false
         mainHandler.removeCallbacks(restartRunnable)
         mainHandler.removeCallbacks(commandTimeoutRunnable)
@@ -391,6 +434,7 @@ class WakeWordEngine(
         }
 
         override fun onBeginningOfSpeech() {
+            speechHeardThisTurn = true
             _statusHint.value = "Sun raha hoon..."
         }
 
@@ -412,6 +456,7 @@ class WakeWordEngine(
 
             if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                 running = false
+                stayAwakeSession = false
                 _statusHint.value = "Mic permission denied!"
                 onVisualState(JarvisVisualState.STANDBY)
                 return
@@ -446,8 +491,23 @@ class WakeWordEngine(
             }
             if (errLabel.isNotEmpty()) _statusHint.value = errLabel
 
+            if (stayAwakeSession) {
+                // Stay AWAKE quietly until user says "sleep"!
+                val actuallySpoke = speechHeardThisTurn
+                speechHeardThisTurn = false
+                if (actuallySpoke && error == SpeechRecognizer.ERROR_NO_MATCH) {
+                    _statusHint.value = "Saaf samajh nahi aaya — dobara bolein Boss!"
+                    onUnclearSpeech()
+                    return
+                }
+                awaitingCommand = true
+                scheduleRestart(220L)
+                return
+            }
+
             if (awaitingCommand) {
                 awaitingCommand = false
+                speechHeardThisTurn = false
                 mainHandler.removeCallbacks(commandTimeoutRunnable)
                 if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
                     _statusHint.value = "Saaf samajh nahi aaya — dobara bolein Boss!"
@@ -474,11 +534,14 @@ class WakeWordEngine(
             isListeningNow = false
             _audioLevel.value = 0f
             consecutiveErrors = 0
+            speechHeardThisTurn = false
 
             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
             val heard = matches.firstOrNull()?.trim().orEmpty()
             if (heard.isEmpty()) {
-                if (usingSherpa && running) {
+                if (stayAwakeSession) {
+                    scheduleRestart(180L)
+                } else if (usingSherpa && running) {
                     awaitingCommand = false
                     resumeSherpaMic()
                     onVisualState(JarvisVisualState.WAKE_ARMED)
@@ -488,15 +551,14 @@ class WakeWordEngine(
                 return
             }
 
-            if (awaitingCommand) {
-                awaitingCommand = false
+            if (awaitingCommand || stayAwakeSession) {
+                if (!stayAwakeSession) awaitingCommand = false
                 mainHandler.removeCallbacks(commandTimeoutRunnable)
                 val clean = stripWakePhrase(heard).ifBlank { heard }
                 _statusHint.value = "Heard: \"$clean\""
                 JarvisSoundFx.playAckChime(prefs.jarvisSfxEnabled)
-                if (usingSherpa && running) resumeSherpaMic()
                 onCommandCaptured(clean)
-                if (!running) {
+                if (!running && !stayAwakeSession) {
                     destroyRecognizer()
                     onVisualState(JarvisVisualState.STANDBY)
                 }
@@ -506,41 +568,40 @@ class WakeWordEngine(
             val wakeMatch = matches.firstNotNullOfOrNull { extractAfterWakeWord(it) }
             if (wakeMatch != null) {
                 val (commandAfterWake) = wakeMatch
-                JarvisSoundFx.playWakeChime(prefs.jarvisSfxEnabled)
                 if (commandAfterWake.isNotBlank()) {
-                    _statusHint.value = "Wake OK: \"$commandAfterWake\""
+                    // Command came with wake word — AgentEngine checks Voice Match FIRST before executing!
+                    _statusHint.value = "Wake detected — verifying..."
                     onCommandCaptured(commandAfterWake)
                 } else {
-                    _statusHint.value = "Wake OK — bolen Boss!"
+                    // Bare wake word — verify Voice Match FIRST before chiming or entering AWAKE mode!
+                    _statusHint.value = "Wake detected — checking voice..."
                     pauseForSpeech()
-                    onWakePromptNeeded()
+                    onWakePromptNeeded(null)
                 }
                 return
             }
 
-            // Short follow-up window only for real spoken sentences (ignores short background noise)
-            val inFollowUp = System.currentTimeMillis() < followUpUntilMs
-            if (((prefs.directReplyInApp && isAppForeground) || inFollowUp) && heard.length >= 6) {
+            // Strictly ignore background speech when SLEEPING (unless user explicitly opted into directReplyInApp)
+            if (prefs.directReplyInApp && isAppForeground && heard.length >= 6) {
                 _statusHint.value = "Heard: \"$heard\""
                 JarvisSoundFx.playAckChime(prefs.jarvisSfxEnabled)
                 onCommandCaptured(heard)
                 return
             }
 
-            // Show what was heard so user can confirm the mic actually picked up their voice!
-            _statusHint.value = "Heard: \"${heard.take(30)}\" (say \"Jarvis\")"
+            _statusHint.value = "SLEEPING • Heard: \"${heard.take(24)}\" (say \"Jarvis\")"
             scheduleRestart(180L)
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
             val partials = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
             val first = partials.firstOrNull()?.trim().orEmpty()
-            if (first.isNotEmpty() && awaitingCommand) {
+            if (first.isNotEmpty() && (awaitingCommand || stayAwakeSession)) {
                 _statusHint.value = "Hearing: \"${first.take(32)}\""
                 return
             }
-            if (awaitingCommand || pausedForSpeech || pausedForLive || pausedForVoiceCheck || usingSherpa) return
-            // Wake immediately only on clear standalone wake phrases (prevents random noise triggers!)
+            if (awaitingCommand || stayAwakeSession || pausedForSpeech || pausedForLive || pausedForVoiceCheck || usingSherpa) return
+            // Wake only on clear standalone wake phrases — AgentEngine checks Voice Match FIRST before chiming!
             val bareWakeHit = partials.any { p ->
                 val clean = p.lowercase(Locale.ROOT).trim(' ', ',', '.', '!', '?')
                 wakePhrases().any { clean == it }
@@ -548,10 +609,9 @@ class WakeWordEngine(
             if (bareWakeHit) {
                 isListeningNow = false
                 stopRecognizerQuietly()
-                JarvisSoundFx.playWakeChime(prefs.jarvisSfxEnabled)
-                _statusHint.value = "Wake OK — bolen Boss!"
+                _statusHint.value = "Wake detected — checking voice..."
                 pauseForSpeech()
-                onWakePromptNeeded()
+                onWakePromptNeeded(null)
             }
         }
 
@@ -587,6 +647,35 @@ class WakeWordEngine(
     companion object {
         const val COMMAND_TIMEOUT_MS = 10_000L
         const val FOLLOW_UP_WINDOW_MS = 5_000L
+
+        fun isSleepCommand(raw: String): Boolean {
+            val clean = raw.lowercase(Locale.ROOT)
+                .replace(Regex("""[.,!?]"""), " ")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+            return clean in SLEEP_PHRASES ||
+                SLEEP_PHRASES.any { clean == "jarvis $it" || clean == "hey jarvis $it" }
+        }
+
+        private val SLEEP_PHRASES = setOf(
+            "sleep",
+            "sleep mode",
+            "go to sleep",
+            "so jao",
+            "soja",
+            "so ja",
+            "bas so jao",
+            "ab so jao",
+            "good night",
+            "goodnight",
+            "band ho jao",
+            "stop listening",
+            "khamosh ho jao",
+            "bye jarvis",
+            "bye",
+            "chup ho jao"
+        )
+
         val DEFAULT_WAKE_PHRASES = listOf(
             "hey jarvis",
             "okay jarvis",

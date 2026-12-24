@@ -133,8 +133,8 @@ class AgentEngine(
         onCommandCaptured = { spoken ->
             submitUserMessage(spoken, fromBackground = true)
         },
-        onWakePromptNeeded = {
-            handleWakeTriggered()
+        onWakePromptNeeded = { wakePcm ->
+            handleWakeTriggered(wakePcm)
         },
         onUnclearSpeech = {
             speakClarifyPrompt()
@@ -143,7 +143,7 @@ class AgentEngine(
             stopSpeaking()
             if (geminiLive.isActive()) geminiLive.stopSession()
             _visualState.value = JarvisVisualState.COMMAND_LISTEN
-            wakeEngine.triggerManualCommandListen()
+            wakeEngine.enterAwakeSession()
         },
         onVisualState = { st ->
             if (!geminiLive.isActive()) _visualState.value = st
@@ -180,15 +180,30 @@ class AgentEngine(
     }
 
     /**
-     * Triggered when user taps Orb, Floating Orb, or says "Jarvis".
-     * Uses real-time full-duplex Gemini Live WebSocket when configured, else fast offline wake listen!
+     * Triggered when user taps Orb / Talk / Sleep button.
+     * - If currently AWAKE or Live -> puts Jarvis cleanly to SLEEP.
+     * - If SLEEPING -> wakes into persistent AWAKE session (stays awake until user says "sleep").
      */
     fun activateJarvisVoice() {
         stopSpeaking()
-        if (geminiLive.isActive()) {
-            geminiLive.stopSession()
+        if (geminiLive.isActive() || wakeEngine.isStayAwake()) {
+            goToSleep(speakBye = false)
             return
         }
+        enterAwakeVoiceMode()
+    }
+
+    fun goToSleep(speakBye: Boolean = true) {
+        if (geminiLive.isActive()) {
+            geminiLive.stopSession()
+        }
+        wakeEngine.enterSleepMode()
+        if (speakBye) {
+            speakText("Theek hai Boss, sleep mode mein ja raha hoon.", force = true, followUpListen = false)
+        }
+    }
+
+    private fun enterAwakeVoiceMode() {
         if (geminiLive.canUseLive()) {
             wakeEngine.pauseForLiveSession()
             val ok = geminiLive.startSession()
@@ -198,21 +213,79 @@ class AgentEngine(
             }
             wakeEngine.resumeAfterLiveSession()
         }
-        wakeEngine.triggerManualCommandListen()
+        JarvisSoundFx.playWakeChime(prefs.jarvisSfxEnabled)
+        wakeEngine.enterAwakeSession()
     }
 
-    private fun handleWakeTriggered() {
+    private fun handleWakeTriggered(wakePcm: ShortArray?) {
         stopSpeaking()
-        // If Gemini Live is ready, jump straight into zero-latency full-duplex conversation!
+        // VOICE LOCK FIRST: Verify speaker BEFORE chiming, waking, or opening Gemini Live!
+        if (prefs.voiceMatchEnabled && voiceMatch.isEnrolled()) {
+            scope.launch {
+                val pcmToCheck = if (wakePcm != null && voiceMatch.hasEnoughSpeech(wakePcm)) {
+                    wakePcm
+                } else {
+                    _liveStatusHint.value = "Voice Lock check — 1.8s bolen \"Jarvis\"..."
+                    wakeEngine.pauseForVoiceCheck()
+                    val rec = voiceMatch.recordClip(durationMs = 1800L) { lvl ->
+                        _activeAudioLevel.value = lvl
+                    }
+                    wakeEngine.resumeAfterVoiceCheck()
+                    if (rec.isFailure) {
+                        _liveStatusHint.value = "SLEEPING — voice check failed"
+                        wakeEngine.enterSleepMode()
+                        return@launch
+                    }
+                    rec.getOrThrow()
+                }
+                val vr = voiceMatch.verify(pcmToCheck, prefs.voiceMatchStrict)
+                if (!vr.matched) {
+                    _liveStatusHint.value = "Wake BLOCKED (${vr.reason}) — sleeping"
+                    memoryStore.appendAudit(
+                        com.pocketmuse.agent.data.AuditEntry(
+                            input = "wake_word",
+                            actionType = "voice_wake_block",
+                            source = "LOCK",
+                            latencyMs = 0L,
+                            success = false,
+                            summary = vr.reason
+                        )
+                    )
+                    wakeEngine.enterSleepMode()
+                    return@launch
+                }
+                // Voice matched owner -> NOW wake up & stay awake until "sleep"!
+                _liveStatusHint.value = "${vr.reason} — AWAKE!"
+                if (geminiLive.canUseLive() && !geminiLive.isActive()) {
+                    wakeEngine.pauseForLiveSession()
+                    if (geminiLive.startSession()) {
+                        JarvisSoundFx.playWakeChime(prefs.jarvisSfxEnabled)
+                        return@launch
+                    }
+                    wakeEngine.resumeAfterLiveSession()
+                }
+                JarvisSoundFx.playWakeChime(prefs.jarvisSfxEnabled)
+                val greet = listOf("Ji Boss, bolen!", "Yes Boss, sun raha hoon!", "Haan ji, hukam karein!").random()
+                _visualState.value = JarvisVisualState.SPEAKING
+                wakeEngine.enterAwakeSession()
+                speakText(greet, force = true, followUpListen = true)
+            }
+            return
+        }
+
+        // No Voice Lock trained yet -> wake immediately & stay awake until "sleep"
         if (geminiLive.canUseLive() && !geminiLive.isActive()) {
             wakeEngine.pauseForLiveSession()
             if (geminiLive.startSession()) {
+                JarvisSoundFx.playWakeChime(prefs.jarvisSfxEnabled)
                 return
             }
             wakeEngine.resumeAfterLiveSession()
         }
+        JarvisSoundFx.playWakeChime(prefs.jarvisSfxEnabled)
         val greet = listOf("Ji Boss, bolen!", "Yes Boss, sun raha hoon!", "Haan ji, hukam karein!").random()
         _visualState.value = JarvisVisualState.SPEAKING
+        wakeEngine.enterAwakeSession()
         speakText(greet, force = true, followUpListen = true)
     }
 
@@ -226,6 +299,13 @@ class AgentEngine(
     fun submitUserMessage(text: String, fromBackground: Boolean = false) {
         val clean = text.trim()
         if (clean.isEmpty()) return
+
+        // Explicit sleep command puts Jarvis cleanly back to SLEEPING mode
+        if (WakeWordEngine.isSleepCommand(clean)) {
+            appendMessage(ChatMessage(sender = MessageSender.USER, text = clean))
+            goToSleep(speakBye = true)
+            return
+        }
 
         // Handle Voice-Only Confirmation ("Haan" / "Cancel") if approval is waiting
         val pendingId = latestApprovalId
@@ -244,11 +324,10 @@ class AgentEngine(
             }
         }
 
-        // Voice Match speaker verification for voice-captured commands in Speech-Mic mode
-        // (Android's SpeechRecognizer does not expose raw PCM, so we run a crisp 1.8s PCM check.)
-        if (fromBackground && prefs.voiceMatchEnabled && voiceMatch.isEnrolled()) {
+        // Voice Match verification for one-shot wake commands (e.g. "Jarvis torch on" spoken while SLEEPING)
+        if (fromBackground && !wakeEngine.isStayAwake() && prefs.voiceMatchEnabled && voiceMatch.isEnrolled()) {
             scope.launch {
-                _liveStatusHint.value = "Voice Match check — 2 sec bolen: \"Jarvis\""
+                _liveStatusHint.value = "Voice Match check — 1.8s bolen: \"Jarvis\""
                 _visualState.value = JarvisVisualState.COMMAND_LISTEN
                 wakeEngine.pauseForVoiceCheck()
                 val rec = voiceMatch.recordClip(durationMs = 1800L) { lvl ->
@@ -755,7 +834,7 @@ class AgentEngine(
     private fun speakIfEnabled(text: String) {
         if (!prefs.voiceReplyEnabled) return
         if (geminiLive.isActive()) return
-        speakText(text, force = false, followUpListen = false)
+        speakText(text, force = false, followUpListen = wakeEngine.isStayAwake())
     }
 
     fun speakText(text: String, force: Boolean = false, followUpListen: Boolean = false) {

@@ -104,17 +104,27 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             app.agentEngine.visualState.collect { st ->
                 runOnUiThread {
+                    val liveOn = app.agentEngine.geminiLive.isActive()
+                    val stayAwake = app.agentEngine.wakeEngine.isStayAwake()
                     binding.jarvisOrb.setState(st)
-                    binding.tvJarvisState.text = if (app.agentEngine.geminiLive.isActive()) "LIVE VOICE" else st.label
+                    binding.tvJarvisState.text = when {
+                        liveOn -> "LIVE • AWAKE"
+                        stayAwake && st == JarvisVisualState.COMMAND_LISTEN -> "AWAKE"
+                        st == JarvisVisualState.WAKE_ARMED -> "SLEEPING"
+                        else -> st.label
+                    }
                     binding.tvJarvisState.setTextColor(android.graphics.Color.parseColor(st.hexColor))
+                    binding.btnHudTestVoice.text = if (liveOn || stayAwake) "Sleep" else "Wake"
                     binding.tvJarvisHint.text = when {
-                        app.agentEngine.geminiLive.isActive() -> "Gemini Live ON — bolen, beech mein kaat bhi sakte ho!"
+                        liveOn -> "AWAKE (Live) — \"sleep\" bolen tab soyega!"
+                        stayAwake && st == JarvisVisualState.COMMAND_LISTEN -> "AWAKE — bolen Boss (\"sleep\" par soyega)"
                         st == JarvisVisualState.WAKE_ARMED -> {
                             val eng = if (app.agentEngine.wakeEngine.isUsingSherpa()) "Sherpa-ONNX" else "Speech"
-                            "Armed ($eng • no beep) — bolein \"Jarvis\""
+                            val lock = if (app.prefs.voiceMatchEnabled && app.agentEngine.voiceMatch.isEnrolled()) " • Voice Lock ON" else ""
+                            "SLEEPING ($eng$lock) — bolein \"Jarvis\""
                         }
                         st == JarvisVisualState.COMMAND_LISTEN -> "Boliye Boss, main sun raha hoon..."
-                        st == JarvisVisualState.THINKING -> "Soch raha hoon Boss..."
+                        st == JarvisVisualState.THINKING -> "Processing..."
                         st == JarvisVisualState.SPEAKING -> "Jawab de raha hoon..."
                         st == JarvisVisualState.APPROVAL -> "Safety confirm: bolein \"Haan\" ya \"Cancel\""
                         else -> "Orb tap karein ya WAKE ON karein"

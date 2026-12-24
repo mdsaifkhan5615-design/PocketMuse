@@ -417,7 +417,7 @@ class GeminiLiveClient(
                 JSONObject().put("alias", strProp("Alias name")).put("target", strProp("Real contact name or phone number")), listOf("alias", "target")))
             .put(decl("schedule_task", "Schedule a background reminder or command.",
                 JSONObject().put("title", strProp("Reminder title")).put("delay_minutes", intProp("Minutes from now")), listOf("title", "delay_minutes")))
-            .put(decl("end_live_session", "Close the live voice session when user says bye/stop/sleep/bas."))
+            .put(decl("end_live_session", "Put Jarvis to sleep ONLY when the user explicitly says sleep, so jao, good night, band ho jao, or bye jarvis. Never call this for anything else."))
     }
 
     private fun handleServerJson(ws: WebSocket, raw: String) {

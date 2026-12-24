@@ -37,9 +37,13 @@ import kotlin.math.sqrt
 class SherpaWakeEngine(
     private val context: Context,
     private val prefs: AppPrefs,
-    private val onWakeDetected: (keyword: String) -> Unit,
+    private val onWakeDetected: (keyword: String, wakePcm: ShortArray) -> Unit,
     private val onBargeIn: () -> Unit
 ) {
+    private val pcmLock = Any()
+    private val pcmRing = ShortArray(SAMPLE_RATE * 11 / 5) // 2.2s @ 16kHz
+    private var pcmRingPos = 0
+    private var pcmRingFilled = 0
     @Volatile
     private var spotter: KeywordSpotter? = null
 
@@ -273,6 +277,7 @@ class SherpaWakeEngine(
                     floatBuf[i] = f
                     sumSq += (f * f)
                 }
+                pushPcmRing(shortBuf, read)
                 val rms = sqrt(sumSq / read).toFloat()
                 _audioLevel.value = (rms * 5.2f).coerceIn(0f, 1f)
 
@@ -288,11 +293,12 @@ class SherpaWakeEngine(
                     kws.reset(stream)
                     if (now - lastWakeAtMs > 1200L) {
                         lastWakeAtMs = now
+                        val snap = snapshotRecentPcm()
                         if (speechPlaying) {
                             speechPlaying = false
                             onBargeIn()
                         }
-                        onWakeDetected(hit)
+                        onWakeDetected(hit, snap)
                     }
                     continue
                 }
@@ -350,6 +356,27 @@ class SherpaWakeEngine(
         runCatching { audioRecord?.release() }
         audioRecord = null
         _audioLevel.value = 0f
+    }
+
+    private fun pushPcmRing(samples: ShortArray, count: Int) {
+        synchronized(pcmLock) {
+            for (i in 0 until count) {
+                pcmRing[pcmRingPos] = samples[i]
+                pcmRingPos = (pcmRingPos + 1) % pcmRing.size
+                if (pcmRingFilled < pcmRing.size) pcmRingFilled++
+            }
+        }
+    }
+
+    private fun snapshotRecentPcm(): ShortArray {
+        synchronized(pcmLock) {
+            val out = ShortArray(pcmRingFilled)
+            val start = if (pcmRingFilled < pcmRing.size) 0 else pcmRingPos
+            for (i in 0 until pcmRingFilled) {
+                out[i] = pcmRing[(start + i) % pcmRing.size]
+            }
+            return out
+        }
     }
 
     fun release() {
