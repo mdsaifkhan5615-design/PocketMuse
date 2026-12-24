@@ -22,12 +22,47 @@ data class LlmResponse(
 class FreeLlmRouter(private val prefs: AppPrefs) {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
-        .writeTimeout(8, TimeUnit.SECONDS)
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
+        .writeTimeout(5, TimeUnit.SECONDS)
         .build()
 
     private val jsonType = "application/json; charset=utf-8".toMediaType()
+
+    /**
+     * Ultra-fast conversational call (~0.4-1.0s) for general questions and chat.
+     * Skips tool schemas, installed app lists, and JSON formatting overhead.
+     */
+    suspend fun fastChat(
+        systemPrompt: String,
+        userPrompt: String
+    ): Result<LlmResponse> = withContext(Dispatchers.IO) {
+        val mode = prefs.brainMode
+        if (mode == BrainMode.OFFLINE_ONLY) {
+            return@withContext Result.failure(IllegalStateException("Offline-only mode active"))
+        }
+        val allSlots = prefs.buildFreeProviderChain()
+        val slots = when (mode) {
+            BrainMode.LOCAL_LLM -> allSlots.filter { it.isLocal }
+            BrainMode.ONLINE_ONLY -> allSlots.filterNot { it.isLocal }
+            BrainMode.AUTO -> allSlots
+            BrainMode.OFFLINE_ONLY -> emptyList()
+        }
+        if (slots.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("No free API key configured"))
+        }
+        val errors = mutableListOf<String>()
+        for (slot in slots) {
+            val res = callOpenAiCompatible(slot, systemPrompt, userPrompt, emptyList(), maxTokens = 96)
+            if (res.isSuccess) {
+                prefs.lastActiveSource = slot.displayName
+                return@withContext res
+            } else {
+                errors.add("${slot.displayName}: ${res.exceptionOrNull()?.message ?: "failed"}")
+            }
+        }
+        Result.failure(RuntimeException(errors.joinToString(" | ")))
+    }
 
     suspend fun chat(
         systemPrompt: String,
@@ -83,12 +118,12 @@ class FreeLlmRouter(private val prefs: AppPrefs) {
         systemPrompt: String,
         userPrompt: String,
         history: List<Pair<String, String>>,
-        maxTokens: Int = 512
+        maxTokens: Int = 320
     ): Result<LlmResponse> {
         return try {
             val messages = JSONArray()
             messages.put(JSONObject().put("role", "system").put("content", systemPrompt))
-            for ((role, content) in history.takeLast(6)) {
+            for ((role, content) in history.takeLast(4)) {
                 messages.put(JSONObject().put("role", role).put("content", content))
             }
             messages.put(JSONObject().put("role", "user").put("content", userPrompt))
@@ -96,17 +131,21 @@ class FreeLlmRouter(private val prefs: AppPrefs) {
             val payload = JSONObject()
                 .put("model", slot.model)
                 .put("messages", messages)
-                .put("temperature", 0.2)
                 .put("max_tokens", maxTokens)
+
+            // Google docs: Gemini 3.x performs faster/better with reasoning_effort="low" and default temp
+            if (slot.id == "gemini") {
+                payload.put("reasoning_effort", "low")
+            } else {
+                payload.put("temperature", 0.25)
+            }
 
             val reqBuilder = Request.Builder()
                 .url(slot.endpointUrl)
                 .post(payload.toString().toRequestBody(jsonType))
                 .header("Content-Type", "application/json")
 
-            if (slot.apiKey.isNotBlank() && !slot.isLocal) {
-                reqBuilder.header("Authorization", "Bearer ${slot.apiKey}")
-            } else if (slot.isLocal && slot.apiKey.isNotBlank()) {
+            if (slot.apiKey.isNotBlank()) {
                 reqBuilder.header("Authorization", "Bearer ${slot.apiKey}")
             }
 

@@ -540,11 +540,13 @@ class WakeWordEngine(
                 return
             }
             if (awaitingCommand || pausedForSpeech || pausedForLive || pausedForVoiceCheck || usingSherpa) return
-            val exactBareHit = partials.any { p ->
-                val clean = p.lowercase(Locale.ROOT).trim(' ', ',', '.', '!', '?')
-                wakePhrases().any { clean == it }
+            // Wake immediately when user says bare "Jarvis" / "Hey Jarvis" / phonetic variant
+            // (If they already spoke extra words after Jarvis, wait for onResults so we get the full command!)
+            val bareWakeHit = partials.any { p ->
+                val hit = extractAfterWakeWord(p)
+                hit != null && hit.first.isBlank()
             }
-            if (exactBareHit) {
+            if (bareWakeHit) {
                 isListeningNow = false
                 stopRecognizerQuietly()
                 JarvisSoundFx.playWakeChime(prefs.jarvisSfxEnabled)
@@ -576,7 +578,31 @@ class WakeWordEngine(
                 return after to p
             }
         }
+        // Fuzzy fallback: catches Google STT accent mishears like "jervish", "jarviss", "zarvis", "darvis"
+        val words = lower.split(Regex("""\s+"""))
+        for (i in words.indices) {
+            val w = words[i].trim(',', '.', '!', '?', ':', ';')
+            if (w.length in 5..8 && editDistance(w, "jarvis") <= 1) {
+                val after = words.drop(i + 1).joinToString(" ").trim(' ', ',', '.', '!', '?')
+                return after to w
+            }
+        }
         return null
+    }
+
+    private fun editDistance(a: String, b: String): Int {
+        val dp = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            var prev = dp[0]
+            dp[0] = i
+            for (j in 1..b.length) {
+                val temp = dp[j]
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                dp[j] = minOf(dp[j] + 1, dp[j - 1] + 1, prev + cost)
+                prev = temp
+            }
+        }
+        return dp[b.length]
     }
 
     private fun stripWakePhrase(raw: String): String =
@@ -592,16 +618,25 @@ class WakeWordEngine(
             "hello jarvis",
             "sun jarvis",
             "utho jarvis",
+            "hey service",
+            "okay service",
+            "ok service",
+            "sun service",
             "jarvice",
             "jarvish",
             "jarves",
+            "jarviss",
             "javis",
             "charvis",
             "gervis",
+            "darvis",
+            "darvish",
             "jarvis",
             "hey muse",
             "muse",
-            "جاروس"
+            "جاروس",
+            "جارویس",
+            "जार्विस"
         )
     }
 }

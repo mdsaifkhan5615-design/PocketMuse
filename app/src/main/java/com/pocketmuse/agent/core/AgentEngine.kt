@@ -384,7 +384,7 @@ class AgentEngine(
         // Tier 1: OFFLINE_ONLY built-in LiteRT-LM model (Qwen3 0.6B / 1.7B)
         if (prefs.brainMode == BrainMode.OFFLINE_ONLY) {
             if (embeddedLlm.isModelDownloaded()) {
-                runLlmLoop(userGoal, maxSteps = 3, fromBackground = fromBackground, lastObservation = null, forceEmbeddedOnly = true, startedMs = t0)
+                runLlmLoop(userGoal, maxSteps = 2, fromBackground = fromBackground, lastObservation = null, forceEmbeddedOnly = true, startedMs = t0)
             } else {
                 val msg = "Offline Local AI model abhi download nahi hua, Boss. Local / AI tab se Qwen3 0.6B ya 1.7B download karein!"
                 appendMessage(ChatMessage(sender = MessageSender.AGENT, text = msg, sourceBadge = "OFFLINE"))
@@ -393,8 +393,40 @@ class AgentEngine(
             return
         }
 
-        // Tier 2: Multi-step AI loop (Online Free APIs / Embedded Local AI fallback)
-        runLlmLoop(userGoal, maxSteps = 5, fromBackground = fromBackground, lastObservation = null, forceEmbeddedOnly = false, startedMs = t0)
+        // Tier 1.5: Ultra-fast plain-text chat path (~0.4-1.0s) for general questions & conversation!
+        // Skips 700-token tool schemas, installed app list, JSON wrapper, and multi-step loop.
+        if (!looksLikePhoneAction(userGoal) && (prefs.hasAnyOnlineKey() || prefs.localServerEnabled)) {
+            val fastSys = "You are Jarvis, a friendly, ultra-fast voice assistant on Honor 600 in ${prefs.userCity}, UAE. " +
+                "Reply in 1 short crisp sentence matching the user's language (Roman Urdu or English). Never over-explain."
+            val fastRes = llmRouter.fastChat(fastSys, userGoal)
+            if (fastRes.isSuccess) {
+                val resp = fastRes.getOrThrow()
+                val ms = System.currentTimeMillis() - t0
+                val reply = resp.text.trim()
+                val badge = "${resp.sourceName.replace(" FREE", "")} • ${ms}ms"
+                _liveStatusHint.value = "Replied in ${ms}ms"
+                selfImprover.recordExecution(userGoal, AgentAction("done", JSONObject().put("reply", reply)), resp.sourceName, ms, true, reply)
+                appendMessage(ChatMessage(sender = MessageSender.AGENT, text = reply, sourceBadge = badge))
+                if (fromBackground) AgentForegroundService.postAlert(context, "J.A.R.V.I.S.", reply)
+                speakIfEnabled(reply)
+                return
+            }
+        }
+
+        // Tier 2: Multi-step AI tool loop (only for phone/app/screen actions or fallback)
+        runLlmLoop(userGoal, maxSteps = 3, fromBackground = fromBackground, lastObservation = null, forceEmbeddedOnly = false, startedMs = t0)
+    }
+
+    private fun looksLikePhoneAction(raw: String): Boolean {
+        val lower = raw.lowercase(Locale.ROOT)
+        return listOf(
+            "open", "khol", "launch", "start", "chala", "close", "band", "tap", "click",
+            "scroll", "type", "likh", "send", "bhejo", "call", "phone", "dial", "sms", "message",
+            "alarm", "timer", "remind", "yaad", "torch", "flash", "light", "volume", "awaz",
+            "mute", "wifi", "bluetooth", "hotspot", "setting", "screen", "battery", "storage",
+            "notification", "note", "save", "alias", "number", "screenshot", "back", "home",
+            "antigravity", "whatsapp", "youtube", "chrome", "chatgpt", "gemini", "camera", "map"
+        ).any { lower.contains(it) }
     }
 
     private suspend fun executeDirectAction(

@@ -165,8 +165,8 @@ class SherpaWakeEngine(
         return null
     }
 
-    private fun copyAssetIfNeeded(assetPath: String, outFile: File): File {
-        if (outFile.exists() && outFile.length() > 100L) return outFile
+    private fun copyAssetIfNeeded(assetPath: String, outFile: File, forceOverwrite: Boolean = false): File {
+        if (!forceOverwrite && outFile.exists() && outFile.length() > 100L) return outFile
         outFile.parentFile?.mkdirs()
         val tmp = File(outFile.parentFile, "${outFile.name}.tmp")
         context.assets.open(assetPath).use { input ->
@@ -190,7 +190,8 @@ class SherpaWakeEngine(
             val dec = copyAssetIfNeeded("kws/decoder.onnx", File(baseDir, "decoder.onnx"))
             val join = copyAssetIfNeeded("kws/joiner.int8.onnx", File(baseDir, "joiner.int8.onnx"))
             val toks = copyAssetIfNeeded("kws/tokens.txt", File(baseDir, "tokens.txt"))
-            val kw = copyAssetIfNeeded("kws/keywords.txt", File(baseDir, "keywords.txt"))
+            // Always overwrite keywords.txt so upgraded APKs pick up tuned sensitivity & variants
+            val kw = copyAssetIfNeeded("kws/keywords.txt", File(baseDir, "keywords.txt"), forceOverwrite = true)
 
             val kwsCfg = KeywordSpotterConfig(
                 featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80, dither = 0f),
@@ -207,9 +208,9 @@ class SherpaWakeEngine(
                 ),
                 maxActivePaths = 4,
                 keywordsFile = kw.absolutePath,
-                keywordsScore = 1.5f,
-                keywordsThreshold = 0.25f,
-                numTrailingBlanks = 2
+                keywordsScore = 1.6f,
+                keywordsThreshold = 0.20f,
+                numTrailingBlanks = 1
             )
             // assetManager = null -> uses standard filesystem paths!
             spotter = KeywordSpotter(null, kwsCfg)

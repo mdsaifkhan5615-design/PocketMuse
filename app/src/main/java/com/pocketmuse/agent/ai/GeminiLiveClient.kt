@@ -191,12 +191,13 @@ class GeminiLiveClient(
             return false
         }
 
-        // Fast path: reuse already pre-warmed socket for 0ms Siri-speed start!
+        // Fast path: reuse already pre-warmed OR in-flight pre-warming socket!
         val existingWs = webSocket
-        if (prewarmed && setupReady && existingWs != null && !active) {
+        if ((prewarmed || prewarmOnly) && existingWs != null && !active) {
             prewarmExpireJob?.cancel()
             prewarmExpireJob = null
             prewarmOnly = false
+            val wasReady = prewarmed && setupReady
             prewarmed = false
             active = true
             gotAnyServerOutput = false
@@ -209,11 +210,24 @@ class GeminiLiveClient(
             transcriptBufferAgent.clear()
             initAudioTrack()
             onVisualState(JarvisVisualState.COMMAND_LISTEN)
-            onStatusHint("LIVE READY (instant) — bolen Boss!")
-            if (!initialTextPrompt.isNullOrBlank()) {
-                sendTextTurn(initialTextPrompt)
+            if (wasReady) {
+                onStatusHint("LIVE READY (instant) — bolen Boss!")
+                if (!initialTextPrompt.isNullOrBlank()) {
+                    sendTextTurn(initialTextPrompt)
+                }
+                startMicStreaming(existingWs)
+            } else {
+                pendingInitialPrompt = initialTextPrompt
+                onStatusHint("Live finishing setup...")
+                setupTimeoutJob = scope.launch {
+                    delay(5000L)
+                    if (active && !setupReady && !userRequestedStop) {
+                        val msg = "Live setup timeout — switching to Speech Mic"
+                        onStatusHint(msg)
+                        finishInternal(fallbackReason = msg)
+                    }
+                }
             }
-            startMicStreaming(existingWs)
             return true
         }
 
@@ -348,6 +362,12 @@ class GeminiLiveClient(
             )
             .put("inputAudioTranscription", JSONObject())
             .put("outputAudioTranscription", JSONObject())
+            .put(
+                "contextWindowCompression",
+                JSONObject()
+                    .put("triggerTokens", 16000)
+                    .put("slidingWindow", JSONObject().put("targetTokens", 6000))
+            )
             .put("tools", JSONArray().put(JSONObject().put("functionDeclarations", buildToolDeclarations())))
 
         ws.send(JSONObject().put("setup", setup).toString())
@@ -648,8 +668,18 @@ class GeminiLiveClient(
             return
         }
         micRecord = activeRec
+        val aec = runCatching {
+            if (android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
+                android.media.audiofx.AcousticEchoCanceler.create(activeRec.audioSessionId)?.apply { enabled = true }
+            } else null
+        }.getOrNull()
+        val ns = runCatching {
+            if (android.media.audiofx.NoiseSuppressor.isAvailable()) {
+                android.media.audiofx.NoiseSuppressor.create(activeRec.audioSessionId)?.apply { enabled = true }
+            } else null
+        }.getOrNull()
         micThread = Thread({
-            val pcmBuf = ByteArray(3200) // 100ms chunks at 16kHz 16-bit mono
+            val pcmBuf = ByteArray(1280) // 40ms chunks at 16kHz 16-bit mono (Google Live API recommended 20-40ms!)
             var quietChunks = 0
             var warnedQuiet = false
             try {
@@ -680,17 +710,17 @@ class GeminiLiveClient(
                             quietChunks = 0
                         } else if (level < 0.02f) {
                             quietChunks++
-                            if (userWasSpeaking && quietChunks == 7) {
+                            if (userWasSpeaking && quietChunks == 15) { // ~600ms silence after speech
                                 userWasSpeaking = false
                                 noReplyJob?.cancel()
                                 noReplyJob = scope.launch {
-                                    delay(3000L)
+                                    delay(2600L)
                                     if (active && !userWasSpeaking && _audioLevel.value < 0.04f) {
                                         onStatusHint("Sun nahi paya? Dobara bolein Boss!")
                                     }
                                 }
                             }
-                            if (!warnedQuiet && quietChunks > 40 && !gotAnyServerOutput) {
+                            if (!warnedQuiet && quietChunks > 90 && !gotAnyServerOutput) { // ~3.6s quiet
                                 warnedQuiet = true
                                 onStatusHint("Mic quiet — thoda tez bolein ya mic check karein")
                             }
@@ -713,6 +743,8 @@ class GeminiLiveClient(
             } catch (_: Throwable) {
                 // ignore stop
             } finally {
+                runCatching { aec?.release() }
+                runCatching { ns?.release() }
                 runCatching { activeRec.stop() }
                 runCatching { activeRec.release() }
                 if (micRecord === activeRec) micRecord = null
